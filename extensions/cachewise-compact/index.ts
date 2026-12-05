@@ -2,6 +2,7 @@ import { registerControls } from "./controls.ts";
 import { capturePayload, checkPayload, type PayloadSnapshot } from "./fidelity.ts";
 import { getCurrentSystemMessage, getCurrentSystemPrompt, normalizeContext } from "@earendil-works/pi-ai";
 import type { Message, SimpleStreamOptions, Usage } from "@earendil-works/pi-ai";
+import { convertToLlm, estimateTokens as estimateHostTokens } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, SessionProjection } from "@earendil-works/pi-coding-agent";
 
 interface FileDetails {
@@ -25,11 +26,10 @@ function extractSummary(text: string): string | undefined {
   return text.slice(opening + summaryOpen.length, closing).trim() || undefined;
 }
 
-// Match Pi 1.0.2 core/compaction/compaction.ts estimateTokens without a
-// runtime coding-agent import. Keep this adapter aligned with the supported host.
+// Match Pi's estimate. Let the running host decide whether hidden Bash output counts.
 function estimateTokens(message: SessionProjection["messages"][number]): number {
   if (message.role === "compactionSummary" || message.role === "branchSummary") return Math.ceil(message.summary.length / 4);
-  if (message.role === "bashExecution") return Math.ceil((message.command.length + message.output.length) / 4);
+  if (message.role === "bashExecution") return estimateHostTokens(message);
   let chars = 0;
   if (typeof message.content === "string") chars = message.content.length;
   else for (const block of message.content) {
@@ -294,8 +294,7 @@ export default function cachewiseCompact(pi: ExtensionAPI) {
       return;
     }
     let splitStart: Message | undefined;
-    // Match Pi 1.0.2 core/messages.ts convertToLlm and bashExecutionToText.
-    // Keep this adapter aligned with the supported host without runtime coding-agent imports.
+    // Keep the explicit role check so unfamiliar history still falls back safely.
     let messages: Message[] = [];
     for (const message of prefix) {
       const convertedIndex = messages.length;
@@ -329,20 +328,9 @@ export default function cachewiseCompact(pi: ExtensionAPI) {
             timestamp: message.timestamp,
           });
           break;
-        case "bashExecution": {
-          if (message.excludeFromContext) break;
-          let text = `Ran \`${message.command}\`\n`;
-          text += message.output ? `\`\`\`\n${message.output}\n\`\`\`` : "(no output)";
-          if (message.cancelled) text += "\n\n(command cancelled)";
-          else if (message.exitCode !== null && message.exitCode !== undefined && message.exitCode !== 0) {
-            text += `\n\nCommand exited with code ${message.exitCode}`;
-          }
-          if (message.truncated && message.fullOutputPath) {
-            text += `\n\n[Output truncated. Full output: ${message.fullOutputPath}]`;
-          }
-          messages.push({ role: "user", content: [{ type: "text", text }], timestamp: message.timestamp });
+        case "bashExecution":
+          messages.push(...convertToLlm([message]));
           break;
-        }
         default:
           fallback("this history needs a message representation not supported yet.");
           return;

@@ -7,6 +7,12 @@ Releases use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-05
+
+### Fixed
+
+- Keep cache-preserving compaction eligible when Pi notes that truncated `!` output has no saved file. Match the running Pi version's token estimate for hidden `!!` output.
+
 ## [0.2.0] - 2026-10-23
 
 ### Changed
