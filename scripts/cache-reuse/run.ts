@@ -154,8 +154,10 @@ export async function runCheck(
       "A pass applies only to this configuration and candidate.",
     ],
   };
+  const transport = new AbortController();
   const stop = () => {
     reason = "cancelled";
+    transport.abort();
     session?.abortCompaction();
     if (session) void session.abort().catch(() => {});
   };
@@ -512,7 +514,10 @@ export async function runCheck(
         );
       }
       current.sent = true;
-      return originalFetch(request);
+      // Stop an in-flight HTTP request even if the adapter is still waiting for headers.
+      return originalFetch(request, {
+        signal: AbortSignal.any([request.signal, transport.signal]),
+      });
     };
     const manager = sdk.SessionManager.create(cwd, sessions);
     const created = await sdk.createAgentSession({
