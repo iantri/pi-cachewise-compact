@@ -12,7 +12,7 @@ function assertCompactionOpening(content: unknown) {
 
 for (const api of ["openai-completions", "anthropic-messages"] as const) {
 test(`${api}: compaction reuses the discarded prefix and retains the recent turn unchanged`, async (t) => {
-  const { session, sessionManager, requests, extensionErrors } = await createHarness(t, { api, replies: [
+  const { session, sessionManager, requests, model, extensionErrors } = await createHarness(t, { api, replies: [
     "Recorded the constraint.", "Recorded the unresolved task.", "Kept recent work.", wrappedSummary(summary),
     "Recorded the correction.", "Kept the new turn.", "Preamble\n" + wrappedSummary("## Goal\nContinue the corrected streaming parser.") + "\nTrailing text",
   ] });
@@ -47,7 +47,7 @@ test(`${api}: compaction reuses the discarded prefix and retains the recent turn
   assert.match(JSON.stringify(maintenance.messages.at(-1)), /Use this EXACT format:/);
   assert.match(JSON.stringify(maintenance.messages.at(-1)), /exactly one <compaction-summary> block, closed by <\/compaction-summary>/);
   assert.match(JSON.stringify(maintenance.messages.at(-1)), /Preserve exact file paths, function names, and error messages/);
-  assert.equal(maintenance.max_tokens ?? maintenance.max_completion_tokens, 4096);
+  assert.equal(maintenance.max_tokens ?? maintenance.max_completion_tokens, model.maxTokens);
 
   const compactions = sessionManager.getBranch().filter((entry) => entry.type === "compaction");
   assert.equal(compactions.length, 1);
@@ -255,7 +255,7 @@ for (const api of ["openai-completions", "anthropic-messages"] as const) {
 test(`${api}: split-turn compaction uses the dedicated checkpoint and persists the native wrapper`, async (t) => {
   const retainedText = "B_SPLIT_SUFFIX: continue after this assistant message. " + "Retained content. ".repeat(100);
   const turnSummary = "## Original Request\nKeep the parser streaming.\n\n## Progress So Far\n- Read parser.ts.\n\n## Context Needed to Continue\n- No whole-file buffering.";
-  const { session, sessionManager, requests, cwd, extensionErrors } = await createHarness(t, { api, replies: [
+  const { session, sessionManager, requests, cwd, model, extensionErrors } = await createHarness(t, { api, replies: [
     { tool: { name: "read", arguments: { path: "parser.ts" } } }, retainedText, "Preamble\n" + wrappedSummary(turnSummary) + "\nTrailing text",
   ] });
   await writeFile(join(cwd, "parser.ts"), "A_TOOL_OUTPUT: parser source. " + "function parse() {}\n".repeat(100));
@@ -284,7 +284,7 @@ test(`${api}: split-turn compaction uses the dedicated checkpoint and persists t
   assert.match(instruction, /Only summarize information explicitly present above\. Do not infer or recreate later messages\./);
   assert.ok(!instruction.includes("## Goal"), "A split-only checkpoint must not request the generic history format");
   assert.match(instruction, /Keep the streaming constraint\./);
-  assert.equal(maintenance.max_tokens ?? maintenance.max_completion_tokens, 4096);
+  assert.equal(maintenance.max_tokens ?? maintenance.max_completion_tokens, model.maxTokens);
   const compaction = sessionManager.getBranch().findLast((entry) => entry.type === "compaction")!;
   assert.equal(compaction.type, "compaction");
   if (compaction.type !== "compaction") assert.fail("Expected committed compaction");
@@ -325,7 +325,7 @@ test("split-only compaction preserves the previous summary verbatim without budg
   assert.match(instruction, /## Original Request/);
   assert.ok(!instruction.includes("## Goal"));
   assert.ok(!instruction.includes("Update the existing structured summary"));
-  assert.equal(maintenance.max_tokens ?? maintenance.max_completion_tokens, 4096);
+  assert.equal(maintenance.max_tokens ?? maintenance.max_completion_tokens, h.model.maxTokens);
   assert.equal(result.summary, `${priorSummary}\n\n---\n\n**Turn Context (split turn):**\n\n${turnSummary}\n\n<read-files>\nparser.ts\n</read-files>`);
   assert.ok(!result.summary.includes("No prior history."));
   assert.equal(result.firstKeptEntryId, kept.id);
@@ -396,7 +396,7 @@ test(`${api}: mixed split-turn compaction checkpoints all A${withPreviousSummary
   assert.ok(!instruction.includes("# Turn Context"));
   assert.match(instruction, /Keep the EOF test requirement\./);
   assert.match(instruction, /Place all sections inside that single block/);
-  assert.equal(maintenance.max_tokens ?? maintenance.max_completion_tokens, 4096);
+  assert.equal(maintenance.max_tokens ?? maintenance.max_completion_tokens, h.model.maxTokens);
   assert.equal(result.summary, `${mixedSummary}\n\n<read-files>\nearlier.ts\nparser.ts\n</read-files>`);
   assert.ok(!result.summary.includes("No prior history."));
   assert.equal(result.firstKeptEntryId, kept.id);
