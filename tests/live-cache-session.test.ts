@@ -83,7 +83,7 @@ async function exercise(
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
     requests.push(JSON.parse(Buffer.concat(chunks).toString()));
-    signatureReceived ||= req.headers["x-signature"] === signature;
+    signatureReceived ||= req.headers["x-fixture-proof"] === signature;
     if (scenario === "cancel" || scenario === "cli-cancel") {
       setTimeout(() => child.kill("SIGTERM"), 10);
       return;
@@ -196,7 +196,7 @@ async function exercise(
   });
   const credential = scenario === "quoted-secret" ? '\"' : "AUTH_SECRET_CANARY";
   if (diagnostics) {
-    responses[0] = `Recorded. Credential ${credential}.`;
+    responses[0] = `Recorded. Credential ${credential}. Signature ${signature}.`;
     if (scenario === "query-secret") responses[0] += " Query URL_SECRET_CANARY.";
   }
   const modelsPath = join(root, "models.json");
@@ -208,7 +208,7 @@ async function exercise(
           api,
           baseUrl: `http://127.0.0.1:${(server.address() as any).port}/v1${scenario === "query-secret" ? "?token=URL_SECRET_CANARY" : ""}`,
           apiKey: credential,
-          headers: { "X-Signature": signature },
+          headers: { "X-Fixture-Proof": signature },
           models: [
             {
               id: "fictional-model",
@@ -228,7 +228,7 @@ async function exercise(
     `export default function(pi) {
       console.log("ordinary worker output");
       console.error("ordinary worker error");
-      console.log("X-Signature", ${JSON.stringify(signature)});
+      console.log("X-Fixture-Proof", ${JSON.stringify(signature)});
       pi.on("session_shutdown", () => console.error("worker shutdown"));
       ${scenario === "missing-tools" ? 'pi.on("before_provider_request", event => { delete event.payload.tools; });' : ""}
     }`,
@@ -597,7 +597,7 @@ test("diagnostics keep request and response content but discard extension output
   assert.equal(diagnostic.responses.length, 3);
   assert.equal(
     diagnostic.responses[0].content[0].text,
-    "Recorded. Credential [redacted].",
+    "Recorded. Credential [redacted]. Signature [redacted].",
   );
   assert.match(diagnostic.responses[1].content[0].text, /<compaction-summary>/);
   assert.deepEqual(diagnostic.errors, []);
@@ -775,7 +775,7 @@ test("credential redaction preserves valid JSON even when a credential contains 
   const diagnostic = await readDiagnostics(run.result.directory);
   assert.equal(
     diagnostic.responses[0].content[0].text,
-    "Recorded. Credential [redacted].",
+    "Recorded. Credential [redacted]. Signature [redacted].",
   );
 });
 
@@ -792,7 +792,7 @@ test("URL credentials are omitted from private diagnostics", async (t) => {
   const diagnostic = await readDiagnostics(run.result.directory);
   assert.equal(
     diagnostic.responses[0].content[0].text,
-    "Recorded. Credential [redacted]. Query [redacted].",
+    "Recorded. Credential [redacted]. Signature [redacted]. Query [redacted].",
   );
 });
 

@@ -7,6 +7,7 @@ const sensitive =
 /** Capture only inside the disposable worker. Never capture headers or serialize raw errors. */
 export class PrivateCapture {
   private secrets = new Set<string>();
+  private configuredHeaders = new Set<string>();
   constructor() {
     for (const [key, value] of Object.entries(process.env))
       if (sensitive.test(key) && value) this.add(value);
@@ -31,14 +32,18 @@ export class PrivateCapture {
   collect(value: unknown, key = "") {
     if (typeof value === "string" && /^https?:\/\//i.test(value))
       this.url(value);
-    if (typeof value === "string" && sensitive.test(key)) this.add(value);
+    // Custom authentication headers need not contain "key" or "auth".
+    // Record the name too, since Pi may resolve its value at request time.
+    const header = /\/headers\/([^/]+)$/i.exec(key)?.[1];
+    if (header) this.configuredHeaders.add(header.toLowerCase());
+    if (typeof value === "string" && (header || sensitive.test(key))) this.add(value);
     else if (value && typeof value === "object")
       for (const [name, child] of Object.entries(value))
         this.collect(child, `${key}/${name}`);
   }
   headers(headers: Headers) {
     for (const [key, value] of headers)
-      if (/auth|cookie|key|token|secret/i.test(key)) {
+      if (this.configuredHeaders.has(key.toLowerCase()) || /auth|cookie|key|token|secret|signature/i.test(key)) {
         this.add(value);
         if (/^Bearer /i.test(value)) this.add(value.slice(7));
       }

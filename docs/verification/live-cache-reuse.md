@@ -120,7 +120,7 @@ Exercise real foreground inference, optimized compaction, and continuation throu
 
 By default, persist only measurements, non-secret resolved configuration details, checks, the outcome, and limitations. Exact provider/model names and local paths may be useful in this private record; they must not be copied into public examples or issues. Reference credential sources without saving their values. Do not serialize the complete configuration or provider error object blindly.
 
-With `diagnostics: true`, the checker also saves request bodies, model responses (including generated summaries) and structured error details in `diagnostics.json`. It excludes authentication headers and redacts known credential values. Both files can contain private information. Keep them in the private output directory.
+With `diagnostics: true`, the checker also saves request bodies, model responses (including generated summaries) and structured error details in `diagnostics.json`. It excludes authentication headers and redacts known credential values, including configured custom header values echoed in responses or errors. Both files can contain private information. Keep them in the private output directory.
 
 The checker discards the worker's standard output and standard error, including any text printed by extensions. It does this even when diagnostics are enabled. The terminal shows only the fixed outcome. The checker removes the temporary workspace and session after each run, including failures and cancellations.
 

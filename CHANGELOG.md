@@ -18,7 +18,7 @@ Releases use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Keep `/compact-native` effective when an observer changes the session title or adds an audit entry. Cancel the invocation if its source conversation changes.
 - Finish `/compact-native` even if Pi cannot save operation status. Report the result separately from the write failure.
 - Check that the provider receives the saved summary, retained history, question and coding tools. Reject incomplete foreground and continuation responses in the live check.
-- Discard worker console output in the live cache-reuse check, including when private diagnostics are enabled.
+- Discard worker console output and redact echoed custom header values in private cache-reuse diagnostics.
 - Read settings from Pi’s agent directory for Windows shell paths. See the README for recovery steps if the directory changed.
 - Mark impossible token counts, cache reads longer than the foreground input and unexplained model changes as unverified. Measured reuse below the threshold still fails the live check.
 - Explain why optimized compaction fell back in the notice and saved status. A local rejection no longer appears as a discarded inference request.
