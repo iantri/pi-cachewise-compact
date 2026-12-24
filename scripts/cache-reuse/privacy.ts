@@ -7,42 +7,9 @@ const sensitive =
 /** Capture only inside the disposable worker. Never capture headers or serialize raw errors. */
 export class PrivateCapture {
   private secrets = new Set<string>();
-  private logs: Buffer[] = [];
-  private logBytes = 0;
-  private overflow = false;
-  private stdout = process.stdout.write;
-  private stderr = process.stderr.write;
-  constructor(private diagnostics: boolean) {
+  constructor() {
     for (const [key, value] of Object.entries(process.env))
       if (sensitive.test(key) && value) this.add(value);
-    const sink = ((
-      chunk: string | Uint8Array,
-      encodingOrCallback?: unknown,
-      callback?: () => void,
-    ) => {
-      if (this.diagnostics && !this.overflow) {
-        const bytes =
-          typeof chunk === "string"
-            ? Buffer.from(
-                chunk,
-                typeof encodingOrCallback === "string"
-                  ? (encodingOrCallback as BufferEncoding)
-                  : "utf8",
-              )
-            : Buffer.from(chunk);
-        this.logs.push(bytes);
-        this.logBytes += bytes.length;
-        if (this.logBytes > 1_000_000) {
-          this.logs = [Buffer.from("[logs omitted: size limit]")];
-          this.overflow = true;
-        }
-      }
-      if (typeof encodingOrCallback === "function") encodingOrCallback();
-      else callback?.();
-      return true;
-    }) as typeof process.stdout.write;
-    process.stdout.write = sink;
-    process.stderr.write = sink;
   }
   private add(value: string) {
     if (value) {
@@ -109,22 +76,5 @@ export class PrivateCapture {
       return item;
     };
     return JSON.stringify(clean(value), null, 2) + "\n";
-  }
-
-  diagnosticsData(
-    payloads: unknown[],
-    responses: unknown[],
-    errors: unknown[],
-  ) {
-    return {
-      payloads,
-      responses,
-      errors,
-      logs: Buffer.concat(this.logs).toString("utf8"),
-    };
-  }
-  restore() {
-    process.stdout.write = this.stdout;
-    process.stderr.write = this.stderr;
   }
 }

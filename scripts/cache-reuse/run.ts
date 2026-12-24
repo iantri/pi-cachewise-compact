@@ -83,7 +83,7 @@ export async function runCheck(
   workspace: string,
 ) {
   const started = performance.now();
-  const capture = new PrivateCapture(config.diagnostics);
+  const capture = new PrivateCapture();
   await capture.credentials(config.authPath);
   await capture.credentials(config.modelsPath);
   const directory = await mkdtemp(join(config.outputDir, "cache-check-"));
@@ -744,23 +744,21 @@ export async function runCheck(
       reason,
       durationMs: performance.now() - started,
     });
-    try {
+    await writeFile(
+      join(directory, "result.json"),
+      capture.serialize(report),
+      { mode: 0o600, flag: "wx" },
+    );
+    if (config.diagnostics)
       await writeFile(
-        join(directory, "result.json"),
-        capture.serialize(report),
+        join(directory, "diagnostics.json"),
+        capture.serialize({
+          payloads,
+          responses: answers,
+          errors: diagnosticsErrors,
+        }),
         { mode: 0o600, flag: "wx" },
       );
-      if (config.diagnostics)
-        await writeFile(
-          join(directory, "diagnostics.json"),
-          capture.serialize(
-            capture.diagnosticsData(payloads, answers, diagnosticsErrors),
-          ),
-          { mode: 0o600, flag: "wx" },
-        );
-    } finally {
-      capture.restore();
-    }
   }
   return { outcome, directory };
 }

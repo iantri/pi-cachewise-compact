@@ -15,6 +15,23 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
+const privateOutput =
+  /ordinary worker output|ordinary worker error|worker shutdown|CUSTOM_SIGNATURE_CANARY|AUTH_SECRET_CANARY|URL_SECRET_CANARY/;
+
+async function readDiagnostics(directory: string) {
+  assert.deepEqual((await readdir(directory)).sort(), [
+    "diagnostics.json",
+    "result.json",
+  ]);
+  const diagnostics = await readFile(join(directory, "diagnostics.json"), "utf8");
+  assert.doesNotMatch(diagnostics, privateOutput);
+  const result = await readFile(join(directory, "result.json"), "utf8");
+  assert.doesNotMatch(result, privateOutput);
+  const data = JSON.parse(diagnostics);
+  assert.deepEqual(Object.keys(data).sort(), ["errors", "payloads", "responses"]);
+  return data;
+}
+
 async function exercise(
   t: TestContext,
   cacheRead: number | null = 10000,
@@ -27,6 +44,8 @@ async function exercise(
   const root = await mkdtemp(join(tmpdir(), "cache-check-session-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const requests: any[] = [];
+  const signature = "CUSTOM_SIGNATURE_CANARY";
+  let signatureReceived = false;
   const sentinel = join(root, "tool-sentinel.txt");
   await writeFile(sentinel, "unchanged");
   const toolArguments = { path: sentinel, content: "unexpected write" };
@@ -45,7 +64,8 @@ async function exercise(
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
     requests.push(JSON.parse(Buffer.concat(chunks).toString()));
-    if (scenario === "cancel") {
+    signatureReceived ||= req.headers["x-signature"] === signature;
+    if (scenario === "cancel" || scenario === "cli-cancel") {
       setTimeout(() => child.kill("SIGTERM"), 10);
       return;
     }
@@ -155,6 +175,10 @@ async function exercise(
     server.close();
   });
   const credential = scenario === "quoted-secret" ? '\"' : "AUTH_SECRET_CANARY";
+  if (diagnostics) {
+    responses[0] = `Recorded. Credential ${credential}.`;
+    if (scenario === "query-secret") responses[0] += " Query URL_SECRET_CANARY.";
+  }
   const modelsPath = join(root, "models.json");
   await writeFile(
     modelsPath,
@@ -164,6 +188,7 @@ async function exercise(
           api,
           baseUrl: `http://127.0.0.1:${(server.address() as any).port}/v1${scenario === "query-secret" ? "?token=URL_SECRET_CANARY" : ""}`,
           apiKey: credential,
+          headers: { "X-Signature": signature },
           models: [
             {
               id: "fictional-model",
@@ -180,7 +205,13 @@ async function exercise(
   const extension = join(root, "noisy-extension.mjs");
   await writeFile(
     extension,
-    `export default function(pi){console.log(${JSON.stringify("PRIVATE_EXTENSION_CANARY " + credential + (scenario === "query-secret" ? " URL_SECRET_CANARY" : ""))});${scenario === "missing-tools" ? 'pi.on("before_provider_request", event => { delete event.payload.tools; });' : ""}}`,
+    `export default function(pi) {
+      console.log("ordinary worker output");
+      console.error("ordinary worker error");
+      console.log("X-Signature", ${JSON.stringify(signature)});
+      pi.on("session_shutdown", () => console.error("worker shutdown"));
+      ${scenario === "missing-tools" ? 'pi.on("before_provider_request", event => { delete event.payload.tools; });' : ""}
+    }`,
   );
   let extensionPath: string | undefined;
   if (["shortened-history", "shortened-wire-history"].includes(scenario)) {
@@ -377,17 +408,16 @@ async function exercise(
   await writeFile(path, JSON.stringify({ config, fixture }));
   const cliConfig = join(root, "verification.json");
   await writeFile(cliConfig, JSON.stringify(config));
+  const viaCli = scenario === "cli" || scenario === "cli-cancel";
   const child = fork(
-    resolve(
-      scenario === "cli"
-        ? "scripts/verify-cache-reuse.mjs"
-        : "tests/cache-reuse-worker.ts",
-    ),
-    scenario === "cli" ? ["--live", "--config", cliConfig] : [path, workspace],
+    resolve(viaCli ? "scripts/verify-cache-reuse.mjs" : "tests/cache-reuse-worker.ts"),
+    viaCli ? ["--live", "--config", cliConfig] : [path, workspace],
     {
-      execArgv:
-        scenario === "cli" ? [] : ["--import", import.meta.resolve("tsx")],
-      stdio: ["ignore", "pipe", "pipe", "ipc"],
+      execArgv: viaCli ? [] : ["--import", import.meta.resolve("tsx")],
+      // Observe public CLI output. Discard direct worker output as the CLI does.
+      stdio: viaCli
+        ? ["ignore", "pipe", "pipe", "ipc"]
+        : ["ignore", "ignore", "ignore", "ipc"],
     },
   );
   let result: any;
@@ -395,8 +425,8 @@ async function exercise(
   child.stdout?.on("data", (c) => (output += c));
   child.stderr?.on("data", (c) => (output += c));
   child.on("message", (m) => (result = m));
-  await once(child, "exit");
-  if (scenario === "cli") {
+  const [exitCode] = await once(child, "close");
+  if (viaCli) {
     const entries = await readdir(root);
     const name = entries.find((n) => n.startsWith("cache-check-"));
     if (name) {
@@ -407,7 +437,16 @@ async function exercise(
       result = { outcome: report.outcome, directory };
     }
   }
-  return { root, requests, result, output, workspace, sentinel };
+  return {
+    root,
+    requests,
+    result,
+    output,
+    workspace,
+    sentinel,
+    signatureReceived,
+    exitCode,
+  };
 }
 
 for (const api of ["openai-completions", "anthropic-messages"]) {
@@ -496,10 +535,8 @@ test("live checker attributes meaningful cache reuse to optimized compaction thr
     (await stat(join(run.result.directory, "result.json"))).mode & 0o777,
     0o600,
   );
-  assert.doesNotMatch(
-    JSON.stringify(report),
-    /AUTH_SECRET_CANARY|<compaction-summary>/,
-  );
+  assert.doesNotMatch(JSON.stringify(report), privateOutput);
+  assert.doesNotMatch(JSON.stringify(report), /<compaction-summary>/);
 });
 
 test("impossible summary cache counters cannot pass even when foreground cache reads are positive", async (t) => {
@@ -527,19 +564,23 @@ test("Anthropic reports uncached input separately from cache reads", async (t) =
   assert.equal(report.requests[1].cacheRead, 10000);
 });
 
-test("diagnostics keep fictional response content private and omit credentials even from extension logs", async (t) => {
+test("diagnostics keep request and response content but discard extension output", async (t) => {
   const run = await exercise(t, 10000, "openai-completions", true);
   assert.equal(run.result.outcome, "passed");
-  const diagnostics = await readFile(
-    join(run.result.directory, "diagnostics.json"),
-    "utf8",
+  assert.ok(run.signatureReceived);
+  const diagnostic = await readDiagnostics(run.result.directory);
+  assert.equal(diagnostic.payloads.length, 3);
+  assert.match(JSON.stringify(diagnostic.payloads[0]), /Project Lantern/);
+  assert.equal(diagnostic.responses.length, 3);
+  assert.equal(
+    diagnostic.responses[0].content[0].text,
+    "Recorded. Credential [redacted].",
   );
-  assert.match(diagnostics, /PRIVATE_EXTENSION_CANARY/);
-  assert.match(diagnostics, /compaction-summary/);
-  assert.doesNotMatch(diagnostics, /AUTH_SECRET_CANARY/);
-  assert.doesNotMatch(
-    run.output,
-    /PRIVATE_EXTENSION_CANARY|AUTH_SECRET_CANARY/,
+  assert.match(diagnostic.responses[1].content[0].text, /<compaction-summary>/);
+  assert.deepEqual(diagnostic.errors, []);
+  assert.equal(
+    (await stat(join(run.result.directory, "diagnostics.json"))).mode & 0o777,
+    0o600,
   );
 });
 
@@ -556,12 +597,14 @@ test("native fallback is blocked and cannot count as optimized success", async (
     t,
     10000,
     "openai-completions",
-    false,
+    true,
     {},
     "fallback",
   );
   assert.equal(run.result.outcome, "failed");
   assert.equal(run.requests.length, 2);
+  const diagnostic = await readDiagnostics(run.result.directory);
+  assert.match(diagnostic.errors[0].message, /\S/);
   await assert.rejects(readdir(run.workspace), { code: "ENOENT" });
 });
 test("cancellation cleans the temporary session and cannot pass", async (t) => {
@@ -569,17 +612,15 @@ test("cancellation cleans the temporary session and cannot pass", async (t) => {
     t,
     10000,
     "openai-completions",
-    false,
+    true,
     {},
     "cancel",
   );
   assert.equal(run.result.outcome, "unverified");
   assert.equal(run.requests.length, 1);
   await assert.rejects(readdir(run.workspace), { code: "ENOENT" });
-  assert.doesNotMatch(
-    run.output,
-    /AUTH_SECRET_CANARY|PRIVATE_EXTENSION_CANARY/,
-  );
+  const diagnostic = await readDiagnostics(run.result.directory);
+  assert.equal(diagnostic.payloads.length, 1);
 });
 
 test("the complete 100k tool conversation replays and compacts without padding or truncation", async (t) => {
@@ -600,20 +641,29 @@ test("the complete 100k tool conversation replays and compacts without padding o
   assert.equal(report.fixture.referenceTokens, 94497);
 });
 
-test("public live CLI runs the committed fixture and prints only its fixed outcome", async (t) => {
-  const run = await exercise(
-    t,
-    85000,
-    "openai-completions",
-    false,
-    {},
-    "cli",
-    "100k",
-  );
-  assert.equal(run.result?.outcome, "passed", run.output);
-  assert.equal(run.output, "Cache check: passed.\n");
-  assert.equal(run.requests.length, 3);
-});
+for (const [cacheRead, outcome, code] of [
+  [85000, "passed", 0],
+  [0, "failed", 1],
+  [null, "unverified", 2],
+  [null, "cancelled", 2],
+] as const) {
+  test(`public live CLI prints only its fixed outcome when ${outcome}`, async (t) => {
+    const run = await exercise(
+      t,
+      cacheRead,
+      "openai-completions",
+      outcome !== "passed",
+      {},
+      outcome === "cancelled" ? "cli-cancel" : "cli",
+      "100k",
+    );
+    const recorded = outcome === "cancelled" ? "unverified" : outcome;
+    assert.equal(run.result?.outcome, recorded, run.output);
+    assert.equal(run.exitCode, code);
+    assert.equal(run.output, `Cache check: ${outcome}.\n`);
+    assert.equal(run.requests.length, outcome === "cancelled" ? 1 : 3);
+  });
+}
 
 for (const api of ["openai-completions", "anthropic-messages"]) {
   for (const scenario of ["wrong-fact", "summary-omission"]) {
@@ -722,11 +772,11 @@ test("credential redaction preserves valid JSON even when a credential contains 
     "quoted-secret",
   );
   assert.equal(run.result.outcome, "passed");
-  const diagnostic = JSON.parse(
-    await readFile(join(run.result.directory, "diagnostics.json"), "utf8"),
+  const diagnostic = await readDiagnostics(run.result.directory);
+  assert.equal(
+    diagnostic.responses[0].content[0].text,
+    "Recorded. Credential [redacted].",
   );
-  assert.match(diagnostic.logs, /PRIVATE_EXTENSION_CANARY \[redacted\]/);
-  assert.doesNotMatch(diagnostic.logs, /"/);
 });
 
 test("URL credentials are omitted from private diagnostics", async (t) => {
@@ -739,11 +789,11 @@ test("URL credentials are omitted from private diagnostics", async (t) => {
     "query-secret",
   );
   assert.equal(run.result.outcome, "passed");
-  const diagnostic = await readFile(
-    join(run.result.directory, "diagnostics.json"),
-    "utf8",
+  const diagnostic = await readDiagnostics(run.result.directory);
+  assert.equal(
+    diagnostic.responses[0].content[0].text,
+    "Recorded. Credential [redacted]. Query [redacted].",
   );
-  assert.doesNotMatch(diagnostic, /URL_SECRET_CANARY|AUTH_SECRET_CANARY/);
 });
 
 test("the complete 250k conversation replays through Anthropic Messages", async (t) => {

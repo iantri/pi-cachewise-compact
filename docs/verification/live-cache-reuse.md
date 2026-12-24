@@ -54,7 +54,7 @@ All paths must be absolute. Tilde expansion is not performed. Configuration and 
 | `keepRecentTokens` | Pi's retained-tail target; Pi chooses the actual A/B boundary. |
 | `maxOutputTokens` | Foreground and continuation output cap. This does not replace Pi's summary budget. |
 | `timeoutSeconds` | Total live-run timeout, at most 1,500 seconds. |
-| `diagnostics` | Optional full-content diagnostic capture; defaults to `false`. |
+| `diagnostics` | Save request bodies, model responses and structured error details in `diagnostics.json`. Defaults to `false`. |
 | `cache.minimumPrefixTokens` | Provider/model cache eligibility threshold used for local screening. |
 | `cache.sharedPrefixUpperBoundTokens` | Conservative bound for system/tools reuse. It must also cover the actual serialized system/tools byte count plus 4,096 tokens of framing allowance. |
 | `cache.minimumHistoryCacheTokens` | Required cache reads beyond that shared-prefix bound. Choose a meaningful amount of A. |
@@ -116,11 +116,13 @@ Exercise real foreground inference, optimized compaction, and continuation throu
 
 By default, persist only measurements, non-secret resolved configuration details, checks, the outcome, and limitations. Exact provider/model names and local paths may be useful in this private record; they must not be copied into public examples or issues. Reference credential sources without saving their values. Do not serialize the complete configuration or provider error object blindly.
 
-Full request/response capture requires an explicit diagnostic option. Payloads, generated summaries, extension logs, and detailed errors must remain in the private output directory. Diagnostic capture must omit authentication headers and credential values; enabling it is not permission to record secrets. Do not retain full Pi session transcripts or temporary response content by default merely because Pi wrote them during the run. Clean up the temporary workspace/session after use, including failed or cancelled runs.
+With `diagnostics: true`, the checker also saves request bodies, model responses (including generated summaries) and structured error details in `diagnostics.json`. It excludes authentication headers and redacts known credential values. Both files can contain private information. Keep them in the private output directory.
+
+The checker discards the worker's standard output and standard error, including any text printed by extensions. It does this even when diagnostics are enabled. The terminal shows only the fixed outcome. The checker removes the temporary workspace and session after each run, including failures and cancellations.
 
 Require configuration and output paths outside the public checkout. Resolve symlinks before checking that boundary and reject destinations that point back into it. Create private run directories/files with owner-only permissions where supported. Use fresh run locations so a new run cannot overwrite existing evidence. Ignore rules may provide extra protection but do not replace these checks.
 
-Normal terminal output should contain fixed progress/outcome messages, not provider/model identifiers, absolute paths, configuration dumps, raw responses, or arbitrary errors. Handle output from loaded extensions and failure paths under the same rule. If detailed logs are requested, capture them privately. Never write generated evidence into the checkout or automatically stage, commit, upload, or post it.
+Never write generated evidence into the checkout or automatically stage, commit, upload, or post it.
 
 ## Result and release decision
 

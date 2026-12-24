@@ -17,6 +17,7 @@ Releases use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Keep `/compact-native` effective when an observer changes the session title or adds an audit entry. Cancel the invocation if its source conversation changes.
 - Finish `/compact-native` even if Pi cannot save operation status. Report the result separately from the write failure.
 - Check that the provider receives the saved summary, retained history, question and coding tools. Reject incomplete foreground and continuation responses in the live check.
+- Discard worker console output in the live cache-reuse check, including when private diagnostics are enabled.
 
 ## [0.2.1] - 2026-12-05
 
