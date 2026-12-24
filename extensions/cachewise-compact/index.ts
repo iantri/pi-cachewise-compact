@@ -266,8 +266,9 @@ export default function cachewiseCompact(pi: ExtensionAPI) {
       }
     }
     const operation = controls.begin(event, ctx);
+    if (!operation) return { cancel: true };
     const model = ctx.model;
-    if (controls.isNativeBypass() || !model || !controls.enabledFor(model.provider)) return;
+    if (operation.nativeRequested || !model || !controls.enabledFor(model.provider)) return;
     let attemptUsage: Usage | undefined;
     const fallback = (reason: string, metadataReason = reason) => {
       operation.finish({ outcome: "fallback", usage: attemptUsage, reason: metadataReason });

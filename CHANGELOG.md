@@ -14,6 +14,7 @@ Releases use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - Respect Pi’s Block images setting if it changes before or during compaction. Images in retained history can stay in place without being sent to the summarizer.
+- Keep `/compact-native` effective when an observer changes the session title or adds an audit entry. Cancel the invocation if its source conversation changes.
 
 ## [0.2.1] - 2026-12-05
 

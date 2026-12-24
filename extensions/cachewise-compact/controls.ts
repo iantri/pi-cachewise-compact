@@ -124,12 +124,18 @@ interface NativeInvocation {
   active: boolean;
   started: number;
   sessionId: string;
-  leafId: string | null;
+  sourceId: string | undefined;
   focus: string;
   operation?: Operation;
 }
 
 const metadataType = "cachewise-compact-operation";
+
+function nativeSourceId(ctx: ExtensionContext) {
+  // Titles, labels, usage records and extension data do not change what Pi summarizes.
+  return ctx.sessionManager.getBranch().findLast((entry) =>
+    entry.type !== "session_info" && entry.type !== "label" && entry.type !== "usage" && entry.type !== "custom")?.id;
+}
 
 function reportedUsage(usage: Usage | undefined): ReportedUsage | null {
   if (!usage) return null;
@@ -267,10 +273,10 @@ export function registerControls(pi: ExtensionAPI, options: ControlOptions) {
       nativePending = true;
       const invocation: NativeInvocation = {
         active: true, started: performance.now(), sessionId: ctx.sessionManager.getSessionId(),
-        leafId: ctx.sessionManager.getLeafId(), focus: args,
+        sourceId: nativeSourceId(ctx), focus: args,
       };
       try {
-        // Pi 1.0.2 starts compact() in this call's async chain. A scoped marker
+        // Pi starts compact() in this call's async chain. A scoped marker
         // reaches its hook without arming a flag that another invocation could consume.
         await new Promise<void>((resolve) => nativeInvocation.run(invocation, () => {
           ctx.compact({
@@ -284,7 +290,10 @@ export function registerControls(pi: ExtensionAPI, options: ControlOptions) {
             onError: (error) => {
               const operation = invocation.operation;
               const noOp = /Nothing to compact|Already compacted/.test(error.message);
-              const aborted = operation?.signal.aborted === true;
+              // Pi also cancels when an extension returns { cancel: true } without aborting the signal.
+              const aborted = operation?.signal.aborted === true || error.message === "Compaction cancelled";
+              const reason = aborted ? "Native compaction was cancelled." : noOp ? "Pi found no eligible material to compact."
+                : "Native compaction failed. See Pi's operation error.";
               if (ctx.sessionManager.getSessionId() === invocation.sessionId) {
                 const metadata: OperationMetadata = {
                   version: 1, outcome: aborted ? "cancelled" : noOp ? "no-op" : "failed",
@@ -292,13 +301,12 @@ export function registerControls(pi: ExtensionAPI, options: ControlOptions) {
                   durationMs: Math.max(0, Math.round(performance.now() - invocation.started)),
                   summaryUsage: null, discardedAttemptUsage: reportedUsage(operation?.candidate?.usage),
                   contextTokensBefore: operation?.before ?? null, contextTokensAfter: null,
-                  reason: aborted ? "Compaction was cancelled." : noOp ? "Pi found no eligible material to compact."
-                    : "Native compaction failed. See Pi's operation error.",
+                  reason,
                 };
                 pi.appendEntry(metadataType, metadata);
               }
               if (active === operation) active = undefined;
-              ctx.ui.notify("Native compaction did not complete. See /cachewise-compact status and Pi's operation error.", "warning");
+              ctx.ui.notify(reason, "warning");
               resolve();
             },
           });
@@ -312,23 +320,24 @@ export function registerControls(pi: ExtensionAPI, options: ControlOptions) {
 
   return {
     enabledFor: (provider: string | undefined) => settings.enabled && provider !== undefined && settings.providers.includes(provider),
-    isNativeBypass: () => active?.nativeRequested === true && !active.signal.aborted &&
-      nativeInvocation.getStore()?.operation === active,
     begin: (event: SessionBeforeCompactEvent, ctx: ExtensionContext) => {
       const invocation = nativeInvocation.getStore();
-      const nativeRequested = invocation?.active === true && !event.signal.aborted && event.reason === "manual" &&
-        invocation.sessionId === ctx.sessionManager.getSessionId() && invocation.leafId === ctx.sessionManager.getLeafId() &&
-        invocation.focus === event.customInstructions;
-      // Descendant callbacks retain this async scope. Consume it before another
-      // compaction can start, and never reuse a stale session/source marker.
-      if (invocation) invocation.active = false;
+      const sessionId = ctx.sessionManager.getSessionId();
+      const nativeRequested = invocation?.active === true;
+      if (nativeRequested) {
+        // Descendant callbacks inherit the scope. Consume the request once, even if
+        // its source changed and Pi must cancel instead of attempting optimization.
+        invocation.active = false;
+        if (event.signal.aborted || event.reason !== "manual" || invocation.sessionId !== sessionId ||
+          invocation.focus !== event.customInstructions || invocation.sourceId !== nativeSourceId(ctx)) return;
+      }
       const operation: Operation = {
-        sessionId: ctx.sessionManager.getSessionId(), signal: event.signal, started: performance.now(),
+        sessionId, signal: event.signal, started: performance.now(),
         before: event.preparation.tokensBefore, nativeRequested,
       };
-      if (nativeRequested) invocation!.operation = operation;
+      if (nativeRequested) invocation.operation = operation;
       active = operation;
-      return { finish: (result: CandidateResult) => { operation.candidate = result; } };
+      return { nativeRequested, finish: (result: CandidateResult) => { operation.candidate = result; } };
     },
   };
 }

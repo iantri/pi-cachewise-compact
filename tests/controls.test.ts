@@ -96,25 +96,62 @@ test("native bypass forwards focus exactly, preserves Pi's request, and affects 
     nativeRequest = h.requests[3];
     assert.doesNotMatch(JSON.stringify(nativeRequest), /compaction-summary/);
   });
-  await t.test("one-time bypass", async (t) => {
-    const h = await createHarness(t, { replies: ["Recorded.", "Recorded.", "Recent.", summary,
-      "Continued.", "Latest.", wrappedSummary("## Goal\nContinue the parser.")] });
-    assert.ok(h.session.extensionRunner.getCommand("compact-native"), "Native bypass command is available");
-    await h.session.prompt(olderConstraint);
-    await h.session.prompt(olderTask);
-    await h.session.prompt(recent);
-    const settings = await readFile(join(h.agentDir, "cachewise-compact.json"), "utf8");
-    await h.session.prompt(`/compact-native ${focus}`);
-    assert.deepEqual(h.requests[3], nativeRequest);
-    assert.equal(h.sessionManager.getBranch().findLast((entry) => entry.type === "compaction")?.fromHook, false);
-    assert.equal(await readFile(join(h.agentDir, "cachewise-compact.json"), "utf8"), settings);
-    await h.session.prompt(olderTask);
-    await h.session.prompt(recent);
-    await h.session.compact();
-    assert.ok(h.requests[6].tools?.length, "The next ordinary compaction optimizes");
-    assert.equal(h.requests.length, 7);
-    assert.deepEqual(h.extensionErrors, []);
+  for (const change of ["none", "session title", "audit entry"]) {
+    await t.test(`one-time bypass with metadata change: ${change}`, async (t) => {
+      const h = await createHarness(t, {
+        replies: ["Recorded.", "Recorded.", "Recent.", summary,
+          "Continued.", "Latest.", wrappedSummary("## Goal\nContinue the parser.")],
+        extensionFactories: change === "audit entry" ? [(pi) => {
+          pi.on("session_before_compact", () => { pi.appendEntry("fixture-audit", {}); });
+        }] : [],
+        // Load the audit observer before pi-cachewise-compact.
+        extensionsOverride: (base) => ({ ...base, extensions: base.extensions.toReversed() }),
+      });
+      assert.ok(h.session.extensionRunner.getCommand("compact-native"), "Native bypass command is available");
+      await h.session.prompt(olderConstraint);
+      await h.session.prompt(olderTask);
+      await h.session.prompt(recent);
+      const settings = await readFile(join(h.agentDir, "cachewise-compact.json"), "utf8");
+      if (change === "session title") {
+        t.after(h.session.subscribe((event) => {
+          if (event.type === "compaction_start") h.sessionManager.appendSessionInfo("Parser work");
+        }));
+      }
+      await h.session.prompt(`/compact-native ${focus}`);
+      assert.deepEqual(h.requests[3], nativeRequest);
+      assert.equal(h.sessionManager.getBranch().findLast((entry) => entry.type === "compaction")?.fromHook, false);
+      assert.equal(h.notifications.at(-1)!.message, "Native compaction completed.");
+      await h.session.prompt("/cachewise-compact status");
+      assert.match(h.notifications.at(-1)!.message, /Last: native-requested \(explicit native request\)/);
+      assert.equal(await readFile(join(h.agentDir, "cachewise-compact.json"), "utf8"), settings);
+      await h.session.prompt(olderTask);
+      await h.session.prompt(recent);
+      await h.session.compact();
+      assert.ok(h.requests[6].tools?.length, "The next ordinary compaction optimizes");
+      assert.equal(h.requests.length, 7);
+      assert.deepEqual(h.extensionErrors, []);
+    });
+  }
+});
+
+test("native bypass cancels if the conversation changes before its hook", async (t) => {
+  const h = await createHarness(t, { replies: ["Recorded.", "Recorded.", "Recent.", wrappedSummary(summary)] });
+  await h.session.prompt(olderConstraint);
+  await h.session.prompt(olderTask);
+  await h.session.prompt(recent);
+  const unsubscribe = h.session.subscribe((event) => {
+    if (event.type === "compaction_start") h.sessionManager.appendCustomMessageEntry("fixture", "New context", false);
   });
+  await h.session.prompt("/compact-native keep the parser constraint");
+  unsubscribe();
+  assert.equal(h.requests.length, 3);
+  assert.match(h.notifications.at(-1)!.message, /cancelled/i);
+  await h.session.prompt("/cachewise-compact status");
+  assert.match(h.notifications.at(-1)!.message, /Last: cancelled \(explicit native request\)/);
+  assert.ok(!h.sessionManager.getBranch().some((entry) => entry.type === "compaction"));
+  await h.session.compact();
+  assert.ok(h.requests[3].tools?.length);
+  assert.deepEqual(h.extensionErrors, []);
 });
 
 test("native bypass reports when another extension supplies the summary", async (t) => {
@@ -143,6 +180,8 @@ test("native bypass reports when another extension supplies the summary", async 
   assert.equal(entry.summary, summary);
   assert.equal(entry.fromHook, true);
   assert.ok(h.notifications.some(({ message }) => /Another extension supplied this summary/.test(message)));
+  await h.session.prompt("/cachewise-compact status");
+  assert.match(h.notifications.at(-1)!.message, /Last: other-extension \(explicit native request\)/);
   assert.ok(h.notifications.every(({ type }) => type !== "error"));
   assert.equal(await readFile(join(h.agentDir, "cachewise-compact.json"), "utf8"), settings);
   assert.equal(h.requests.length, 3, "Native bypass makes no optimized inference attempt");
@@ -227,6 +266,7 @@ for (const outcome of ["failed", "cancelled"] as const) {
     const messages = structuredClone(h.session.messages);
     const settings = await readFile(join(h.agentDir, "cachewise-compact.json"), "utf8");
     await h.session.prompt("/compact-native keep the constraint");
+    if (outcome === "cancelled") assert.match(h.notifications.at(-1)!.message, /cancelled/i);
     await h.session.prompt("/cachewise-compact status");
     assert.ok(h.notifications.at(-1)!.message.includes(`Last: ${outcome} (explicit native request)`));
     assert.equal(h.requests.length, 4, "Explicit native failure never retries with optimization");

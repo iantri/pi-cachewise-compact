@@ -16,6 +16,7 @@ import {
   SettingsManager,
   type ExtensionAPI,
   type ExtensionFactory,
+  type LoadExtensionsResult,
   type AgentSession,
 } from "@earendil-works/pi-coding-agent";
 
@@ -69,6 +70,7 @@ export interface HarnessOptions {
   reasoning?: boolean;
   settings?: Partial<ReturnType<ExtensionAPI["getSettings"]>>;
   extensionFactories?: ExtensionFactory[];
+  extensionsOverride?: (base: LoadExtensionsResult) => LoadExtensionsResult;
   configure?: boolean;
 }
 
@@ -188,6 +190,7 @@ export async function createHarness(t: TestContext, options: HarnessOptions = {}
     cwd, agentDir, settingsManager,
     additionalExtensionPaths: [fileURLToPath(new URL("../", import.meta.url))],
     extensionFactories: options.extensionFactories,
+    extensionsOverride: options.extensionsOverride,
     noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
     systemPrompt: "You are a coding assistant. Preserve the user's constraints.",
   });
@@ -213,6 +216,7 @@ export async function createHarness(t: TestContext, options: HarnessOptions = {}
         cwd: nextCwd, agentDir, settingsManager,
         additionalExtensionPaths: [fileURLToPath(new URL("../", import.meta.url))],
         extensionFactories: options.extensionFactories,
+        extensionsOverride: options.extensionsOverride,
         noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
         systemPrompt: "You are a coding assistant. Preserve the user's constraints.",
       });
