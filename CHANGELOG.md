@@ -7,21 +7,21 @@ Releases use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-24
+
 ### Changed
 
-- **Breaking change.** Upgrade Pi to 1.8.0 or newer before updating pi-cachewise-compact. Pi now restores session state after a failed write. Your existing settings still work.
-- Let Pi set the summary output limit even with a zero compaction reserve. The summary markers count toward that limit. Mixed split turns still use one optimized request.
+- **Breaking change.** Upgrade Pi to 1.8.0 or newer before updating pi-cachewise-compact. We raised the minimum from 1.1.0 because Pi 1.8.0 restores session state after a failed write.
+- Pi now sets the output limit for optimized summaries based on the model and available context. Using the compaction reserve to set this limit could shorten summaries or cause unnecessary fallback to native compaction. A zero reserve could leave no room for a summary.
 
 ### Fixed
 
-- Respect Pi’s Block images setting if it changes before or during compaction. Images in retained history can stay in place without being sent to the summarizer.
-- Keep `/compact-native` effective when an observer changes the session title or adds an audit entry. Cancel the invocation if its source conversation changes.
-- Finish `/compact-native` even if Pi cannot save operation status. Report the result separately from the write failure.
-- Check that the provider receives the saved summary, retained history, question and coding tools. Reject incomplete foreground and continuation responses in the live check.
-- Discard worker console output and redact echoed custom header values in private cache-reuse diagnostics.
-- Read settings from Pi’s agent directory for Windows shell paths. See the README for recovery steps if the directory changed.
-- Mark impossible token counts, cache reads longer than the foreground input and unexplained model changes as unverified. Measured reuse below the threshold still fails the live check.
-- Explain why optimized compaction fell back in the notice and saved status. A local rejection no longer appears as a discarded inference request.
+- Respect changes to Pi’s **Block images** setting before and during compaction, including retries.
+- Prevent session title changes and audit entries from overriding `/compact-native`.
+- Finish `/compact-native` even if Pi cannot save the operation status.
+- Explain native fallback in notices and saved status. Stop counting local rejections as inference attempts.
+- Use Pi’s settings directory for Windows shell paths. See [Recover settings on Windows](https://github.com/iantri/pi-cachewise-compact#recover-settings-on-windows) if your selections are missing.
+- Reject unreliable cache evidence and incomplete continuations in the live check. Exclude console output and redact echoed credentials in diagnostics.
 
 ## [0.2.1] - 2026-12-05
 
