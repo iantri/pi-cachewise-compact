@@ -12,11 +12,11 @@ This changes only the mixed split-turn prompt. The history selection, summary ob
 
 ![Standard Pi compaction builds a separate summarization request with older history serialized as text. pi-cachewise-compact preserves the system, tools, and older message prefix, then appends summary instructions so cached computation can be reused. Both continue with a summary and unchanged recent history; cache reuse is not guaranteed.](docs/images/compaction-comparison-v5.png)
 
-Supports Pi 1.1.0 and newer.
+Supports Pi 1.8.0 and newer.
 
 ## Setup
 
-Requires Pi 1.1.0 or newer and Node.js 22.19.0 or newer. Install it from npm using Pi's package manager:
+Requires Pi 1.8.0 or newer and Node.js 22.19.0 or newer. Install it from npm using Pi's package manager:
 
 ```sh
 pi install npm:@iantri/pi-cachewise-compact

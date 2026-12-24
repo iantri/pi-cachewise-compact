@@ -1,8 +1,9 @@
-# Support Pi 1.1.0 and newer
+# Support Pi 1.8.0 and newer
 
-An exact Pi 1.0.2 check in the former comparison script made optional rehearsals fail after a global Pi upgrade, even though the repository's development dependencies remain pinned. Support Pi >=1.1.0. The baseline was raised from 1.0.2 to 1.1.0 on 2026-10-22 as the new development and support target. No runtime changes were required. This lets users upgrade Pi while keeping a reproducible baseline for development.
+Pin the development SDK to Pi 1.8.0. Support stable releases from 1.8.0 onward. Pi 1.8.0 restores session state when an append fails. Earlier versions could leave later messages pointing to an entry that never reached disk. Require users to upgrade Pi before updating pi-cachewise-compact.
 
-Development dependencies are pinned to 1.1.0. The development install also pins Pi’s `pi-codemode` dependency to 1.1.0: 1.4.0 removes an export required by Pi 1.1.0. This override does not change the host’s packages. Host-provided Pi packages must remain wildcard (`"*"`) peer dependencies and must not be bundled, as the Pi package guide requires. The supported minimum belongs in compatibility documentation, runtime checks, and checker prerequisite validation, not in those peer ranges. Verify the real Pi session and provider-adapter integration on the minimum version and newer compatible releases; a version check alone does not prove compatibility. When raising the minimum, record the reason and update this decision, the compatibility checks, documentation, and tests together.
+Keep the host packages as wildcard (`"*"`) peer dependencies and exclude them from the archive, as the Pi package guide requires. Use the same minimum in documentation, any runtime checks and the live checker's prerequisites. Verify compatibility with real Pi sessions and provider adapters. When raising the minimum, update this decision, the checks, documentation and tests together.
 
-The old comparison tools and their rehearsals are now archived privately. The public live cache-reuse checker uses `scripts/pi-compatibility.ts` to enforce the minimum.
+## History
 
+An exact Pi 1.0.2 check in the former comparison script rejected newer installations. The project moved to a minimum version and raised it to 1.1.0 on 2026-10-22. That development install needed an override because `pi-codemode` 1.4.0 removed an export required by Pi 1.1.0. Pi 1.8.0 pins `pi-codemode` to 1.8.0 itself.

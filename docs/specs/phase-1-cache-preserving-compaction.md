@@ -65,7 +65,7 @@ Preserve native continuation, recovery, persistence, and user interaction. Provi
 
 The PRD v1.2 Phase 1 behavior is the product baseline, with two approved amendments: both Chat Completions and Anthropic Messages require implementation and automated coverage; built-in competing manual compaction may retain Pi's native cancellation behavior. Anthropic live verification was tracked separately in #1; the release-candidate cache-reuse gate still applies. The PRD's Section 5 Phase 2 requirements remain retained requirements for a separate phase; only Appendix B's proposed defaults and rules are unapproved. Neither belongs in this implementation.
 
-Support Pi 1.1.0 and newer, with development dependencies pinned to 1.1.0. Verify compatibility through the real-session integration suite; the version range alone is not evidence of compatibility. No patched host or private API dependency is permitted. The source review identifies implementation risks; it does not constitute completed acceptance testing.
+Support Pi 1.8.0 and newer, with development dependencies pinned to 1.8.0. Verify compatibility through the real-session integration suite; the version range alone is not evidence of compatibility. No patched host or private API dependency is permitted. The source review identifies implementation risks; it does not constitute completed acceptance testing.
 
 Document the supported version range and required capabilities. Keep non-UI behavior portable across the operating systems supported by that range. Installation must not require the author's provider, model, endpoint, engine version, or private setup. Distribute no personal settings, selected provider IDs, request captures, or credentials. The named smoke configuration is a test target, not a product dependency.
 
@@ -206,7 +206,7 @@ Tracking issue: [#1, live Anthropic Messages verification](https://github.com/ia
 
 Current supported baseline and original implementation source references:
 
-- [Pi 1.1.0 release](https://github.com/earendil-works/pi/releases/tag/v1.1.0)
+- [Pi 1.8.0 release](https://github.com/earendil-works/pi/releases/tag/v1.8.0)
 - [Released extension contracts](https://github.com/earendil-works/pi/blob/cd32f7725fdbddbaecdff5b1e68491563394e0ca/packages/coding-agent/docs/extensions.md)
 - [Native compaction behavior](https://github.com/earendil-works/pi/blob/cd32f7725fdbddbaecdff5b1e68491563394e0ca/packages/coding-agent/docs/compaction.md)
 - [Session lifecycle and commit](https://github.com/earendil-works/pi/blob/cd32f7725fdbddbaecdff5b1e68491563394e0ca/packages/coding-agent/src/core/agent-session.ts)

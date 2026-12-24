@@ -7,6 +7,10 @@ Releases use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking change.** Upgrade Pi to 1.8.0 or newer before updating pi-cachewise-compact. Pi now restores session state after a failed write. Your existing settings still work.
+
 ## [0.2.1] - 2026-12-05
 
 ### Fixed

@@ -2,12 +2,8 @@ import assert from "node:assert/strict";
 import { access, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { estimateTokens, SessionManager, VERSION } from "@earendil-works/pi-coding-agent";
+import { estimateTokens, SessionManager } from "@earendil-works/pi-coding-agent";
 import { createHarness, olderConstraint, olderTask, recent, summary, wrappedSummary, type Reply } from "./harness.ts";
-
-const [piMajor, piMinor, piPatch] = VERSION.split(".").map(Number);
-const piNotesUnsavedOutput = piMajor > 1 || piMinor > 6 || (piMinor === 6 && piPatch >= 1);
-const piCountsHiddenOutput = piMajor === 1 && piMinor < 7;
 
 function assertCompactionOpening(content: unknown) {
   const text = typeof content === "string" ? content : (content as Array<{ text: string }>).map((block) => block.text).join("\n");
@@ -179,10 +175,8 @@ test(`${api}: shell messages preserve their foreground text and omit excluded ex
       ? [{ text: message.content }] : message.content as Array<{ text?: string }>)
     .map((block) => block.text);
   assert.ok(userTexts.includes("Ran `fixture-output`\n```\nA_SHELL_OUTPUT\n```\n\nCommand exited with code 7\n\n[Output truncated. Full output: /fixture/full-output.txt]"));
-  assert.ok(userTexts.includes("Ran `fixture-save-failed`\n```\nA_TRUNCATED_OUTPUT\n```" +
-    (piNotesUnsavedOutput ? "\n\n[Output truncated. Could not save the full output: Fixture disk is full]" : "")));
-  assert.ok(userTexts.includes("Ran `fixture-no-file`\n```\nA_TRUNCATED_OUTPUT\n```" +
-    (piNotesUnsavedOutput ? "\n\n[Output truncated]" : "")));
+  assert.ok(userTexts.includes("Ran `fixture-save-failed`\n```\nA_TRUNCATED_OUTPUT\n```\n\n[Output truncated. Could not save the full output: Fixture disk is full]"));
+  assert.ok(userTexts.includes("Ran `fixture-no-file`\n```\nA_TRUNCATED_OUTPUT\n```\n\n[Output truncated]"));
   assert.ok(userTexts.includes("Ran `fixture-cancelled`\n(no output)\n\n(command cancelled)"));
   assert.ok(userTexts.includes("Ran `fixture-empty`\n(no output)"));
   assert.ok(!JSON.stringify(foreground).includes("EXCLUDED_SHELL"));
@@ -212,7 +206,7 @@ test(`${api}: branch summaries preserve their foreground wrapper`, async (t) => 
 });
 }
 
-test("hidden shell output in retained history counts only on hosts that count it", async (t) => {
+test("hidden shell output in retained history does not count toward the context estimate", async (t) => {
   const h = await createHarness(t, {
     keepRecentTokens: 400,
     replies: ["Recorded.", "Recorded.", "Recent.", wrappedSummary(summary), summary],
@@ -223,7 +217,7 @@ test("hidden shell output in retained history counts only on hosts that count it
     role: "bashExecution", command: "hide-cmd", output: "x".repeat(100_000), exitCode: 0,
     cancelled: false, truncated: false, excludeFromContext: true, timestamp: Date.now(),
   } as const;
-  assert.equal(estimateTokens(hidden), piCountsHiddenOutput ? 25_002 : 0);
+  assert.equal(estimateTokens(hidden), 0);
   h.sessionManager.appendMessage(hidden);
   h.session.refreshContext();
   await h.session.prompt(recent);
@@ -235,15 +229,8 @@ test("hidden shell output in retained history counts only on hosts that count it
     message.role === "bashExecution" && message.command === hidden.command), "The hidden output stays in retained history");
   assert.doesNotMatch(JSON.stringify(h.requests), /hide-cmd/);
   const saved = h.sessionManager.getBranch().findLast((entry) => entry.type === "compaction");
-  if (piCountsHiddenOutput) {
-    assert.equal(saved?.fromHook, false);
-    assert.equal(h.requests.length, 5);
-    assert.equal(h.requests[4].tools, undefined, "The host's native request follows the rejected candidate");
-    assert.ok(h.notifications.some(({ message }) => message.includes("the summary would not reduce context")));
-  } else {
-    assert.equal(saved?.fromHook, true, "Hidden output cannot disqualify a shorter summary");
-    assert.equal(h.requests.length, 4, "The optimized summary commits without a native fallback");
-  }
+  assert.equal(saved?.fromHook, true, "Hidden output cannot disqualify a shorter summary");
+  assert.equal(h.requests.length, 4, "The optimized summary commits without a native fallback");
 });
 
 test("unknown history roles use native compaction without sending an optimized request", async (t) => {
@@ -606,8 +593,7 @@ for (const contextWindow of [8566, 32768]) {
       assert.equal(request.max_tokens, 2694,
         "Keep 1638 answer tokens and 1024 thinking tokens, plus 32 wrapper tokens for optimization");
     } else {
-      // Pi 1.4 omits the reserve-token cap and lets the provider adapter set the native limit.
-      assert.ok(request.max_tokens === 2662 || request.max_tokens === 3010);
+      assert.equal(request.max_tokens, 3010);
     }
     const entry = h.sessionManager.getBranch().findLast((entry) => entry.type === "compaction")!;
     assert.equal(entry.fromHook, contextWindow === 32768);

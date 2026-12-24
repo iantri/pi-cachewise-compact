@@ -197,7 +197,6 @@ export async function runCheck(
       },
       cacheWarming: "off",
       enableAnalytics: false,
-      enableInstallTelemetry: false,
       packages: [],
       extensions: [],
       defaultTools: [],
