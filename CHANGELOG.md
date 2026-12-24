@@ -19,6 +19,7 @@ Releases use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Finish `/compact-native` even if Pi cannot save operation status. Report the result separately from the write failure.
 - Check that the provider receives the saved summary, retained history, question and coding tools. Reject incomplete foreground and continuation responses in the live check.
 - Discard worker console output in the live cache-reuse check, including when private diagnostics are enabled.
+- Read settings from Pi’s agent directory for Windows shell paths. See the README for recovery steps if the directory changed.
 
 ## [0.2.1] - 2026-12-05
 

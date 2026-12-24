@@ -75,6 +75,12 @@ Settings are user-level, in `cachewise-compact.json` under `PI_CODING_AGENT_DIR`
 
 In RPC mode, submit extension commands through `prompt`. Pi's RPC `compact` operation remains the ordinary compaction entry point; it is not a replacement for `/compact-native`. Terminal and RPC retain their native busy, queue, and cancellation behavior.
 
+### Recover settings on Windows
+
+Pi resolves `/c/work/agent`, `/mnt/c/work/agent` and `/cygdrive/c/work/agent` to `C:\work\agent`. Older versions of pi-cachewise-compact could save `cachewise-compact.json` under the literal shell path on the current drive, such as `C:\mnt\c\work\agent`.
+
+If your selections are missing, close Pi and back up any copies of `cachewise-compact.json` in both locations. Copy the old file to Pi's agent directory only if the destination file is missing. If both files exist, compare them and merge the `enabled` and `providers` settings you want to keep. Restart Pi and run `/cachewise-compact status` to check the result.
+
 ## Compatibility
 
 Automated and live tests cover OpenAI-compatible Chat Completions and Anthropic Messages. Representative live checks have verified prefix preservation, provider-reported cache reuse, optimized compaction, and continuation through both APIs. This establishes compatibility for the tested configurations, not every provider or model.

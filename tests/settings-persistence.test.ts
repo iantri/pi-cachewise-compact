@@ -52,6 +52,7 @@ async function fixture(t: TestContext) {
     const cwd = join(root, name);
     await mkdir(cwd);
     const env: NodeJS.ProcessEnv = { ...process.env, HOME: home };
+    if (process.platform === "win32") env.USERPROFILE = home;
     delete env.PI_CODING_AGENT_DIR;
     delete env.PI_CODING_AGENT_SESSION_DIR;
     delete env.PI_PACKAGE_DIR;
@@ -288,6 +289,19 @@ test("literal ~/ overrides share Pi's agent directory across working directories
   assert.match(await reopened.status(), /Cache compaction: off\nSelected: provider-alpha, provider-beta\n/);
   for (const workspace of ["workspace-a", "workspace-b", "workspace-reopened"]) {
     assert.ok(!(await readdir(join(h.root, workspace))).includes("~"), "No literal tilde directory may be created");
+  }
+});
+
+test("Windows shell paths read settings from Pi's agent directory", { skip: process.platform !== "win32" }, async (t) => {
+  const h = await fixture(t);
+  const agentDir = join(h.home, "agent override");
+  if (!/^[a-z]:\\/i.test(agentDir)) return t.skip("The temporary directory needs a drive letter");
+  await h.seed(agentDir, true, ["provider-alpha"]);
+  const drivePath = agentDir[0].toLowerCase() + agentDir.slice(2).replaceAll("\\", "/");
+  for (const [name, prefix] of [["git-bash", "/"], ["wsl", "/mnt/"], ["cygwin", "/cygdrive/"]]) {
+    const worker = await h.launch(name, prefix + drivePath);
+    assert.equal(worker.ready.agentDir.toLowerCase(), agentDir.toLowerCase());
+    assert.match(await worker.status(), /Cache compaction: on\nSelected: provider-alpha\n/);
   }
 });
 

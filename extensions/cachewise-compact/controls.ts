@@ -2,11 +2,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { homedir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { Usage } from "@earendil-works/pi-ai";
-import type { ExtensionAPI, ExtensionContext, SessionBeforeCompactEvent } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI, type ExtensionContext, type SessionBeforeCompactEvent } from "@earendil-works/pi-coding-agent";
 
 interface Settings {
   enabled: boolean;
@@ -19,18 +17,6 @@ const lockfile = createRequire(import.meta.url)("proper-lockfile") as {
     retries: { retries: number; minTimeout: number; maxTimeout: number; factor: number };
   }): Promise<() => Promise<void>>;
 };
-
-function settingsDirectory(): string {
-  const override = process.env.PI_CODING_AGENT_DIR;
-  if (!override) return join(homedir(), ".pi", "agent");
-  // Match Pi's getAgentDir path expansion without loading the SDK at runtime
-  // from an extension (the supported root export initializes the host).
-  if (override === "~") return homedir();
-  if (override.startsWith("~/") || (process.platform === "win32" && override.startsWith("~\\"))) {
-    return join(homedir(), override.slice(2));
-  }
-  return override.startsWith("file://") ? fileURLToPath(override) : override;
-}
 
 function loadSettings(path: string): Settings {
   let saved: Partial<Settings>;
@@ -190,7 +176,7 @@ export function registerControls(pi: ExtensionAPI, options: ControlOptions) {
   let nativePending = false;
   let active: Operation | undefined;
   let unsavedStatus: UnsavedStatus | undefined;
-  const agentDir = settingsDirectory();
+  const agentDir = getAgentDir();
   const settingsPath = join(agentDir, "cachewise-compact.json");
   let settings = loadSettings(settingsPath);
 
