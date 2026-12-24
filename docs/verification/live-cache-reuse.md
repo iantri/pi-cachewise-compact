@@ -64,7 +64,9 @@ Allow room for the model's full output limit when choosing `contextTokens`. Pi a
 
 The checker also applies its own fit checks. The initial estimate includes a 20% margin on the reference token count, a shared-prefix allowance, the reserve and output headroom. The checker screens provider-reported foreground input against the reserve and checks each serialized request with its actual output cap against `contextTokens`. A fixture can pass the initial estimate and still leave too little room for the summary.
 
-The checker follows Pi's Chat Completions cache-read precedence: `usage.prompt_tokens_details.cached_tokens`, then `usage.prompt_cache_hit_tokens`, then `usage.cached_tokens`. It also recognizes Anthropic Messages `cache_read_input_tokens`. Anthropic's total input includes uncached input, cache reads, and cache creation. Missing counters stay unknown. Unsupported protocols are rejected. The fake-provider suite covers both protocols; fake responses do not establish live compatibility or cache reuse.
+Chat Completions includes cache reads in `usage.prompt_tokens`. The checker reads `usage.prompt_tokens_details.cached_tokens`, then `usage.prompt_cache_hit_tokens`, then `usage.cached_tokens`. Conflicting values leave reuse unverified. Anthropic Messages reports uncached input, cache reads and cache creation separately. The checker needs all three to establish total input.
+
+The checker accepts a consistent provider alias across all three responses. An unexplained model change or impossible token count leaves the result unverified. The foreground request cannot explain a cache hit longer than its own input or one that includes the new summary instruction. Fake-provider tests cover both protocols. Only a live run can establish actual cache reuse.
 
 Explicit extensions are trusted code. They may apply their own behavior; the checker suppresses their terminal output, disables automatic resource discovery, and blocks unexpected inference traffic. It cannot sandbox arbitrary extension code. Prompt changes first introduced after the seeded history can prevent optimization and require investigation of that configuration.
 

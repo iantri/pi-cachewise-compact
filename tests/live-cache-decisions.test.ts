@@ -108,6 +108,7 @@ test("missing or impossible usage cannot establish a cache hit or a miss", () =>
     { input: undefined },
     { output: undefined },
     { cacheRead: -1 },
+    { cacheRead: summary.input },
     { cacheRead: 7000.5 },
     { cacheWrite: 1101 },
     { input: 19901 },

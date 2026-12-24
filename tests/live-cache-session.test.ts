@@ -18,6 +18,10 @@ import { test, type TestContext } from "node:test";
 const privateOutput =
   /ordinary worker output|ordinary worker error|worker shutdown|CUSTOM_SIGNATURE_CANARY|AUTH_SECRET_CANARY|URL_SECRET_CANARY/;
 
+async function readReport(directory: string) {
+  return JSON.parse(await readFile(join(directory, "result.json"), "utf8"));
+}
+
 async function readDiagnostics(directory: string) {
   assert.deepEqual((await readdir(directory)).sort(), [
     "diagnostics.json",
@@ -90,10 +94,14 @@ async function exercise(
     let responseModel = "fictional-model";
     if (scenario === "model-alias") responseModel = "stable-alias";
     if (scenario === "model-switch" && isSummary) responseModel = "different-model";
+    const fullHit = scenario === "fully-cached-summary" && isSummary;
     const reads = isSummary ? cacheRead : 10000;
     const shortForeground = scenario === "short-foreground" && requests.length === 1;
-    const promptTokens = shortForeground ? 12000 : inputTokens;
+    let promptTokens = shortForeground ? 12000 : inputTokens;
+    if (fullHit) promptTokens = 85000;
     if (api === "anthropic-messages") {
+      let uncached = fixtureId && requests.length === 1 ? promptTokens - 10000 : 4000;
+      if (fullHit) uncached = 0;
       const event = (type: string, data: unknown) =>
         res.write(
           `event: ${type}\ndata: ${JSON.stringify({ type, ...(data as object) })}\n\n`,
@@ -108,7 +116,7 @@ async function exercise(
           stop_reason: null,
           stop_sequence: null,
           usage: {
-            input_tokens: fixtureId && requests.length === 1 ? promptTokens - 10000 : 4000,
+            input_tokens: uncached,
             output_tokens: 0,
             ...(reads === null ? {} : { cache_read_input_tokens: reads }),
             cache_creation_input_tokens: 0,
@@ -433,9 +441,7 @@ async function exercise(
     const name = entries.find((n) => n.startsWith("cache-check-"));
     if (name) {
       const directory = join(root, name);
-      const report = JSON.parse(
-        await readFile(join(directory, "result.json"), "utf8"),
-      );
+      const report = await readReport(directory);
       result = { outcome: report.outcome, directory };
     }
   }
@@ -465,7 +471,7 @@ for (const api of ["openai-completions", "anthropic-messages"]) {
     }
     assert.deepEqual(run.requests[1].tools, definitions);
     assert.deepEqual(run.requests[2].tools, definitions);
-    const report = JSON.parse(await readFile(join(run.result.directory, "result.json"), "utf8"));
+    const report = await readReport(run.result.directory);
     assert.equal(report.checks.prefixFidelity, true);
     assert.equal(report.checks.retainedHistory, true);
   });
@@ -473,7 +479,7 @@ for (const api of ["openai-completions", "anthropic-messages"]) {
   for (const change of Object.keys(continuationChanges)) {
     test(`${api}: changing the outgoing continuation (${change}) blocks dispatch`, async (t) => {
       const run = await exercise(t, 85000, api, false, {}, `change-continuation-${change}`, "100k");
-      const report = JSON.parse(await readFile(join(run.result.directory, "result.json"), "utf8"));
+      const report = await readReport(run.result.directory);
       assert.equal(report.outcome, "failed", JSON.stringify(report));
       assert.equal(run.requests.length, 2);
       assert.equal(report.requests[1].cacheRead, 85000);
@@ -500,7 +506,7 @@ for (const api of ["openai-completions", "anthropic-messages"]) {
 for (const step of ["foreground", "continuation"]) {
   test(`Anthropic pause_turn leaves the ${step} incomplete`, async (t) => {
     const run = await exercise(t, 10000, "anthropic-messages", false, {}, `paused-${step}`);
-    const report = JSON.parse(await readFile(join(run.result.directory, "result.json"), "utf8"));
+    const report = await readReport(run.result.directory);
     assert.equal(report.outcome, "failed", JSON.stringify(report));
     assert.equal(report.reason, `${step}-failed`);
     assert.equal(run.requests.length, step === "foreground" ? 1 : 3);
@@ -525,9 +531,7 @@ test("live checker attributes meaningful cache reuse to optimized compaction thr
   );
   await assert.rejects(readdir(run.workspace), { code: "ENOENT" });
   assert.match(JSON.stringify(run.requests[1]), /compaction-summary/);
-  const report = JSON.parse(
-    await readFile(join(run.result.directory, "result.json"), "utf8"),
-  );
+  const report = await readReport(run.result.directory);
   assert.equal(report.requests[1].step, "summary");
   assert.equal(report.requests[1].cacheRead, 10000);
   assert.equal(report.checks.retainedHistory, true);
@@ -550,7 +554,7 @@ for (const api of ["openai-completions", "anthropic-messages"]) {
   ] as const) {
     test(`${api}: summary cache count ${count} produces ${outcome}`, async (t) => {
       const run = await exercise(t, count, api, false, {}, "normal", "100k");
-      const report = JSON.parse(await readFile(join(run.result.directory, "result.json"), "utf8"));
+      const report = await readReport(run.result.directory);
       assert.equal(report.outcome, outcome, JSON.stringify(report));
       assert.equal(report.reason, reason);
       assert.equal(report.requests[0].input, report.fixture.referenceTokens + 4096);
@@ -558,13 +562,14 @@ for (const api of ["openai-completions", "anthropic-messages"]) {
   }
 
   for (const [scenario, outcome, reason] of [
+    ["fully-cached-summary", "unverified", "cache-read-includes-instruction"],
     ["short-foreground", "unverified", "cache-read-exceeds-foreground"],
     ["model-switch", "unverified", "response-model-changed"],
     ["model-alias", "passed", "meaningful-history-reuse"],
   ]) {
     test(`${api}: ${scenario} produces ${outcome}`, async (t) => {
       const run = await exercise(t, 85000, api, false, {}, scenario, "100k");
-      const report = JSON.parse(await readFile(join(run.result.directory, "result.json"), "utf8"));
+      const report = await readReport(run.result.directory);
       assert.equal(report.outcome, outcome, JSON.stringify(report));
       assert.equal(report.reason, reason);
       assert.equal(report.checks.continuationCompleted, true);
@@ -573,9 +578,7 @@ for (const api of ["openai-completions", "anthropic-messages"]) {
 }
 test("Anthropic reports uncached input separately from cache reads", async (t) => {
   const run = await exercise(t, 10000, "anthropic-messages");
-  const report = JSON.parse(
-    await readFile(join(run.result.directory, "result.json"), "utf8"),
-  );
+  const report = await readReport(run.result.directory);
   assert.equal(run.result.outcome, "passed", JSON.stringify(report));
   assert.equal(report.requests[1].input, 14000);
   assert.equal(report.requests[1].cacheRead, 10000);
@@ -635,9 +638,7 @@ test("the complete 100k tool conversation replays and compacts without padding o
     "normal",
     "100k",
   );
-  const report = JSON.parse(
-    await readFile(join(run.result.directory, "result.json"), "utf8"),
-  );
+  const report = await readReport(run.result.directory);
   assert.equal(run.result.outcome, "passed", JSON.stringify(report));
   assert.ok(run.requests[0].messages.some((m: any) => m.role === "tool"));
   assert.equal(report.fixture.referenceTokens, 94497);
@@ -671,7 +672,7 @@ for (const api of ["openai-completions", "anthropic-messages"]) {
   for (const scenario of ["wrong-fact", "summary-omission"]) {
     test(`${api}: ${scenario} is informational when flow and cache reuse pass`, async (t) => {
       const run = await exercise(t, 10000, api, false, {}, scenario);
-      const report = JSON.parse(await readFile(join(run.result.directory, "result.json"), "utf8"));
+      const report = await readReport(run.result.directory);
       assert.equal(run.result.outcome, "passed", JSON.stringify(report));
       assert.equal(run.requests.length, 3);
       assert.equal(report.checks.continuationCompleted, true);
@@ -685,7 +686,7 @@ for (const api of ["openai-completions", "anthropic-messages"]) {
 
   test(`${api}: no facts in A leaves term observations unknown without failing flow`, async (t) => {
     const run = await exercise(t, 10000, api, false, {}, "no-discarded-facts");
-    const report = JSON.parse(await readFile(join(run.result.directory, "result.json"), "utf8"));
+    const report = await readReport(run.result.directory);
     assert.equal(run.result.outcome, "passed", JSON.stringify(report));
     assert.equal(report.checks.continuationCompleted, true);
     assert.deepEqual(report.observations, {
@@ -697,14 +698,14 @@ for (const api of ["openai-completions", "anthropic-messages"]) {
 
   test(`${api}: missing fixture terms do not excuse missing cache reuse`, async (t) => {
     const run = await exercise(t, 0, api, false, {}, "wrong-fact");
-    const report = JSON.parse(await readFile(join(run.result.directory, "result.json"), "utf8"));
+    const report = await readReport(run.result.directory);
     assert.equal(run.result.outcome, "failed");
     assert.equal(report.reason, "insufficient-history-reuse");
   });
 
   test(`${api}: a truncated continuation still fails despite cache reuse`, async (t) => {
     const run = await exercise(t, 10000, api, false, {}, "truncated-continuation");
-    const report = JSON.parse(await readFile(join(run.result.directory, "result.json"), "utf8"));
+    const report = await readReport(run.result.directory);
     assert.equal(run.result.outcome, "failed");
     assert.equal(report.reason, "continuation-failed");
   });
@@ -719,9 +720,7 @@ test("a summary that omits the end of discarded history cannot pass", async (t) 
     {},
     "shortened-history",
   );
-  const report = JSON.parse(
-    await readFile(join(run.result.directory, "result.json"), "utf8"),
-  );
+  const report = await readReport(run.result.directory);
   assert.equal(run.result.outcome, "failed", JSON.stringify(report));
   assert.equal(run.requests.length, 1);
 });
@@ -735,9 +734,7 @@ test("discarded history verification includes Pi's split-turn prefix", async (t)
     {},
     "split-turn",
   );
-  const report = JSON.parse(
-    await readFile(join(run.result.directory, "result.json"), "utf8"),
-  );
+  const report = await readReport(run.result.directory);
   assert.equal(run.result.outcome, "passed", JSON.stringify(report));
   assert.equal(report.boundary.isSplitTurn, true);
   assert.equal(report.checks.discardedHistory, true);
@@ -752,9 +749,7 @@ test("a payload hook cannot shorten serialized discarded history", async (t) => 
     {},
     "shortened-wire-history",
   );
-  const report = JSON.parse(
-    await readFile(join(run.result.directory, "result.json"), "utf8"),
-  );
+  const report = await readReport(run.result.directory);
   assert.equal(run.result.outcome, "failed", JSON.stringify(report));
   assert.equal(run.requests.length, 1);
 });
@@ -808,9 +803,7 @@ test("the complete 250k conversation replays through Anthropic Messages", async 
     "normal",
     "250k",
   );
-  const report = JSON.parse(
-    await readFile(join(run.result.directory, "result.json"), "utf8"),
-  );
+  const report = await readReport(run.result.directory);
   assert.equal(run.result.outcome, "passed", JSON.stringify(report));
   assert.ok(
     run.requests[0].messages.some(
@@ -834,7 +827,7 @@ for (const api of ["openai-completions", "anthropic-messages"]) {
 
   test(`${api}: changing saved history B fails before continuation`, async (t) => {
     const run = await exercise(t, 10000, api, false, {}, "changed-retained-history");
-    const report = JSON.parse(await readFile(join(run.result.directory, "result.json"), "utf8"));
+    const report = await readReport(run.result.directory);
     assert.equal(report.outcome, "failed", JSON.stringify(report));
     assert.equal(report.reason, "retained-history-changed");
     assert.equal(run.requests.length, 2);
@@ -842,7 +835,7 @@ for (const api of ["openai-completions", "anthropic-messages"]) {
 
   test(`${api}: unobserved provider transport cannot produce a pass`, async (t) => {
     const run = await exercise(t, 10000, api, false, {}, "transport-bypass");
-    const report = JSON.parse(await readFile(join(run.result.directory, "result.json"), "utf8"));
+    const report = await readReport(run.result.directory);
     assert.equal(run.requests.length, 3);
     assert.ok(report.requests.every((request: any) => !request.sent));
     assert.equal(run.result.outcome, "unverified", JSON.stringify(report));
