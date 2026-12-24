@@ -1,11 +1,35 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cacheDecision } from "../scripts/cache-reuse/decisions.ts";
+import { cacheDecision, responseDecision } from "../scripts/cache-reuse/decisions.ts";
 import {
   recordUsage,
   totalUsage,
   type UsageMeasurement,
 } from "../scripts/cache-reuse/usage.ts";
+
+test("completed turns need a final text response without a tool call or extension error", () => {
+  const answer = {
+    stopReason: "stop" as const,
+    content: [{ type: "text" as const, text: "Recorded." }],
+  };
+  assert.deepEqual(responseDecision("foreground", answer, 0, 0), {
+    completed: true,
+    reason: "foreground-completed",
+  });
+  const paused = { ...answer, rawStopReason: "pause_turn" };
+  assert.deepEqual(responseDecision("continuation", paused, 0, 0), {
+    completed: false,
+    reason: "continuation-failed",
+  });
+  const truncated = { ...answer, stopReason: "length" as const };
+  const empty = { ...answer, content: [] };
+  const tool = { type: "toolCall" as const, id: "call", name: "read", arguments: {} };
+  const attempted = { ...answer, content: [...answer.content, tool] };
+  for (const incomplete of [truncated, empty, attempted, undefined])
+    assert.equal(responseDecision("foreground", incomplete, 0, 0).completed, false);
+  assert.equal(responseDecision("continuation", answer, 1, 0).completed, false);
+  assert.equal(responseDecision("continuation", answer, 0, 1).completed, false);
+});
 
 const config = {
   contextTokens: 20000,

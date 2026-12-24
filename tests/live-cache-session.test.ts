@@ -283,6 +283,19 @@ async function exercise(
     `,
     );
   }
+  if (scenario === "changed-retained-history") {
+    await writeFile(
+      extension,
+      `export default function(pi) {
+        pi.on("session_compact", ({ compactionEntry }, ctx) => {
+          const kept = ctx.sessionManager.getBranch().find(
+            (entry) => entry.id === compactionEntry.firstKeptEntryId,
+          );
+          kept.message.content = "Changed during compaction.";
+        });
+      }`,
+    );
+  }
   if (scenario.startsWith("change-continuation-")) {
     await writeFile(
       extension,
@@ -596,21 +609,6 @@ test("a shared-prefix bound too small for the actual request blocks dispatch", a
   assert.equal(run.requests.length, 0);
 });
 
-test("native fallback is blocked and cannot count as optimized success", async (t) => {
-  const run = await exercise(
-    t,
-    10000,
-    "openai-completions",
-    true,
-    {},
-    "fallback",
-  );
-  assert.equal(run.result.outcome, "failed");
-  assert.equal(run.requests.length, 2);
-  const diagnostic = await readDiagnostics(run.result.directory);
-  assert.match(diagnostic.errors[0].message, /\S/);
-  await assert.rejects(readdir(run.workspace), { code: "ENOENT" });
-});
 test("cancellation cleans the temporary session and cannot pass", async (t) => {
   const run = await exercise(
     t,
@@ -824,24 +822,31 @@ test("the complete 250k conversation replays through Anthropic Messages", async 
   assert.equal(report.checks.retainedContext, true);
 });
 
-test("unobserved provider transport cannot produce a verified pass", async (t) => {
-  const run = await exercise(
-    t,
-    10000,
-    "openai-completions",
-    false,
-    {},
-    "transport-bypass",
-  );
-  const report = JSON.parse(
-    await readFile(join(run.result.directory, "result.json"), "utf8"),
-  );
-  assert.equal(run.requests.length, 3);
-  assert.equal(
-    report.requests.every((request: any) => !request.sent),
-    true,
-  );
-  assert.equal(run.result.outcome, "unverified", JSON.stringify(report));
-  assert.equal(report.reason, "unobserved-transport");
-  assert.notEqual(report.checks.continuationCompleted, true);
-});
+for (const api of ["openai-completions", "anthropic-messages"]) {
+  test(`${api}: native fallback cannot count as optimized success`, async (t) => {
+    const run = await exercise(t, 10000, api, true, {}, "fallback");
+    const diagnostic = await readDiagnostics(run.result.directory);
+    assert.match(diagnostic.errors[0].message, /\S/);
+    assert.equal(run.result.outcome, "failed");
+    assert.equal(run.requests.length, 2);
+    await assert.rejects(readdir(run.workspace), { code: "ENOENT" });
+  });
+
+  test(`${api}: changing saved history B fails before continuation`, async (t) => {
+    const run = await exercise(t, 10000, api, false, {}, "changed-retained-history");
+    const report = JSON.parse(await readFile(join(run.result.directory, "result.json"), "utf8"));
+    assert.equal(report.outcome, "failed", JSON.stringify(report));
+    assert.equal(report.reason, "retained-history-changed");
+    assert.equal(run.requests.length, 2);
+  });
+
+  test(`${api}: unobserved provider transport cannot produce a pass`, async (t) => {
+    const run = await exercise(t, 10000, api, false, {}, "transport-bypass");
+    const report = JSON.parse(await readFile(join(run.result.directory, "result.json"), "utf8"));
+    assert.equal(run.requests.length, 3);
+    assert.ok(report.requests.every((request: any) => !request.sent));
+    assert.equal(run.result.outcome, "unverified", JSON.stringify(report));
+    assert.equal(report.reason, "unobserved-transport");
+    assert.notEqual(report.checks.continuationCompleted, true);
+  });
+}

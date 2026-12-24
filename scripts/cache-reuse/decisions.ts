@@ -1,6 +1,24 @@
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import type { Config } from "./config.ts";
 import type { UsageMeasurement } from "./usage.ts";
+
+type ObservedResponse = Pick<AssistantMessage, "stopReason" | "rawStopReason" | "content">;
+
+export function responseDecision(
+  step: "foreground" | "continuation",
+  answer: ObservedResponse | undefined,
+  toolCalls: number,
+  errors: number,
+) {
+  const completed =
+    toolCalls === 0 &&
+    errors === 0 &&
+    answer?.stopReason === "stop" &&
+    answer.rawStopReason !== "pause_turn" &&
+    !answer.content.some((part) => part.type === "toolCall") &&
+    answer.content.some((part) => part.type === "text" && part.text.trim().length > 0);
+  return { completed, reason: completed ? `${step}-completed` : `${step}-failed` };
+}
 
 interface RequestEvidence extends UsageMeasurement {
   responseModel?: string;

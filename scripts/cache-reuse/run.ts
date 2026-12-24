@@ -15,7 +15,7 @@ import {
 import { checkBudget, referenceTokens } from "./fixtures.ts";
 import { PrivateCapture } from "./privacy.ts";
 import { candidateIdentity } from "./identity.ts";
-import { cacheDecision, usageProblem } from "./decisions.ts";
+import { cacheDecision, responseDecision, usageProblem } from "./decisions.ts";
 import { recordUsage, totalUsage, type UsageMeasurement } from "./usage.ts";
 import { repo, requireCheck, CheckError, type Config } from "./config.ts";
 
@@ -67,15 +67,6 @@ function hasCodingTools(tools: unknown): boolean {
         Object.keys(schema.properties ?? {}).length > 0
       );
     }),
-  );
-}
-
-function completedResponse(answer: AssistantMessage | undefined): boolean {
-  return (
-    answer?.stopReason === "stop" &&
-    answer.rawStopReason !== "pause_turn" &&
-    !answer.content.some((part) => part.type === "toolCall") &&
-    textOf(answer).trim().length > 0
   );
 }
 
@@ -592,10 +583,8 @@ export async function runCheck(
     await session.prompt("/cachewise-compact on");
     await session.prompt(FOREGROUND, { expandPromptTemplates: false });
     await session.waitForIdle();
-    requireCheck(
-      completedResponse(answers[0]) && !tools && !errors,
-      "foreground-failed",
-    );
+    const foregroundResponse = responseDecision("foreground", answers[0], tools, errors);
+    requireCheck(foregroundResponse.completed, foregroundResponse.reason);
     const foreground = measurements[0];
     const problem = usageProblem(foreground, config.contextTokens, model);
     if (problem) throw new Unverified(problem);
@@ -668,10 +657,8 @@ export async function runCheck(
     await session.prompt(question, { expandPromptTemplates: false });
     await session.waitForIdle();
     await Promise.all(responses);
-    requireCheck(
-      completedResponse(answers[2]) && !tools && !errors,
-      "continuation-failed",
-    );
+    const continuation = responseDecision("continuation", answers[2], tools, errors);
+    requireCheck(continuation.completed, continuation.reason);
     checks.continuationCompleted = checks.retainedContext && measurements[2]?.sent === true;
     observations.continuationTermsPresent = facts.length === 0
       ? null
