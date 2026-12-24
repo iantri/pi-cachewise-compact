@@ -75,7 +75,10 @@ export class PrivateCapture {
   }
   serialize(value: unknown, kind: "report" | "diagnostics") {
     const secrets = [...this.secrets].sort((a, b) => b.length - a.length);
-    const flags = [...this.shortHeaderValues].map((flag) => new RegExp(`\\b${flag}\\b`, "g"));
+    // Dots and hyphens between words are part of an identifier such as model-4.1.
+    const flags = [...this.shortHeaderValues].map((flag) =>
+      new RegExp(`(?<!\\w[.-])\\b${flag}\\b(?![.-]\\w)`, "g"),
+    );
     const scrub = (text: string) => {
       for (const secret of secrets) text = text.replaceAll(secret, "[redacted]");
       for (const flag of flags) text = text.replace(flag, "[redacted]");

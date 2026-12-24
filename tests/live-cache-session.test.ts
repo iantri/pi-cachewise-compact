@@ -92,8 +92,8 @@ async function exercise(
     res.writeHead(200, { "content-type": "text/event-stream" });
     const toolCall = requests.length === ["foreground-tool-call", "summary-tool-call", "continuation-tool-call"].indexOf(scenario) + 1;
     const isSummary = requests.length === 2;
-    let responseModel = "fictional-model";
-    if (scenario === "model-alias") responseModel = "stable-alias";
+    let responseModel = "fictional-model-4.1";
+    if (scenario === "model-alias") responseModel = "stable-alias-4.1";
     if (scenario === "model-switch" && isSummary) responseModel = "different-model";
     const cachedInstruction = isSummary &&
       (scenario === "fully-cached-summary" || scenario === "nearly-cached-summary");
@@ -212,7 +212,7 @@ async function exercise(
           headers: { "X-Fixture-Proof": signature, "X-Feature": "1", "X-Mode": "on" },
           models: [
             {
-              id: "fictional-model",
+              id: "fictional-model-4.1",
               reasoning: false,
               input: ["text"],
               contextWindow: 524288,
@@ -397,7 +397,7 @@ async function exercise(
     version: 1,
     fixture: "100k",
     provider: "fictional",
-    model: "fictional-model",
+    model: "fictional-model-4.1",
     modelsPath,
     outputDir: root,
     extensions: [extension],
@@ -576,6 +576,8 @@ for (const api of ["openai-completions", "anthropic-messages"]) {
       const report = await readReport(run.result.directory);
       assert.equal(report.outcome, outcome, JSON.stringify(report));
       assert.equal(report.reason, reason);
+      if (scenario === "model-alias")
+        assert.equal(report.requests[1].responseModel, "stable-alias-4.1");
       assert.equal(report.checks.continuationCompleted, true);
     });
   }
@@ -599,6 +601,7 @@ test("diagnostics keep request and response content but discard extension output
   assert.equal(report.requests[2].step, "continuation");
   assert.equal(report.node, process.version);
   assert.equal(report.pi, VERSION);
+  assert.equal(report.configuration.model, "fictional-model-4.1");
   const diagnostic = await readDiagnostics(run.result.directory);
   assert.equal(diagnostic.payloads.length, 3);
   assert.match(JSON.stringify(diagnostic.payloads[0]), /Project Lantern/);
