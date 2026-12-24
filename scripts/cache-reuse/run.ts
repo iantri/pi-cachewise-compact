@@ -15,7 +15,8 @@ import {
 import { checkBudget, referenceTokens } from "./fixtures.ts";
 import { PrivateCapture } from "./privacy.ts";
 import { candidateIdentity } from "./identity.ts";
-import { recordUsage, type UsageMeasurement } from "./usage.ts";
+import { cacheDecision, usageProblem } from "./decisions.ts";
+import { recordUsage, totalUsage, type UsageMeasurement } from "./usage.ts";
 import { repo, requireCheck, CheckError, type Config } from "./config.ts";
 
 export interface Fixture {
@@ -31,6 +32,8 @@ export interface Fixture {
     mustInclude: string[];
   }>;
 }
+class Unverified extends CheckError {}
+
 type Step = "foreground" | "summary" | "continuation";
 interface Measurement extends UsageMeasurement {
   step: Step;
@@ -353,6 +356,8 @@ export async function runCheck(
       );
       const measurement: Measurement = { step, durationMs: 0, sent: false };
       measurements.push(measurement);
+      const raw: UsageMeasurement = {};
+      let outputCap: number | undefined;
       const start = performance.now();
       const upstream = stream(requestModel, context, {
         ...options,
@@ -382,7 +387,7 @@ export async function runCheck(
             max_tokens?: number;
             max_completion_tokens?: number;
           };
-          const outputCap = wire.max_tokens ?? wire.max_completion_tokens;
+          outputCap = wire.max_tokens ?? wire.max_completion_tokens;
           requireCheck(
             typeof outputCap === "number" && outputCap > 0,
             "insufficient-headroom",
@@ -461,7 +466,7 @@ export async function runCheck(
         },
         onProviderStreamEvent: async (data, requestModel) => {
           await options.onProviderStreamEvent?.(data, requestModel);
-          recordUsage(measurement, data, model.api);
+          recordUsage(raw, data, model.api);
         },
       });
       responses.push(
@@ -469,12 +474,7 @@ export async function runCheck(
           measurement.responseModel = answer.responseModel;
           answers.push(answer);
           measurement.durationMs = performance.now() - start;
-          if (
-            model.api === "anthropic-messages" &&
-            measurement.input !== undefined
-          )
-            measurement.input +=
-              (measurement.cacheRead ?? 0) + (measurement.cacheWrite ?? 0);
+          Object.assign(measurement, totalUsage(raw, model.api, outputCap));
         }),
       );
       return upstream;
@@ -590,12 +590,13 @@ export async function runCheck(
       completedResponse(answers[0]) && !tools && !errors,
       "foreground-failed",
     );
-    requireCheck(
-      measurements[0].input !== undefined &&
-        measurements[0].input + config.reserveTokens + 8192 <
-          config.contextTokens,
-      "insufficient-headroom",
-    );
+    const foreground = measurements[0];
+    const problem = usageProblem(foreground, config.contextTokens, model);
+    if (problem) throw new Unverified(problem);
+    if (
+      foreground.input === undefined ||
+      foreground.input + config.reserveTokens + 8192 >= config.contextTokens
+    ) throw new Unverified("insufficient-headroom");
     foregroundFinished = performance.now();
     oldBranch = structuredClone(manager.getBranch());
     step = "summary";
@@ -673,33 +674,19 @@ export async function runCheck(
             textOf(answers[2]).toLowerCase().includes(term.toLowerCase()),
           ),
         );
-    const summary = measurements[1];
     checks.observedTransport =
       measurements.length === 3 && measurements.every((m) => m.sent);
-    if (!checks.observedTransport) {
-      outcome = "unverified";
-      reason = "unobserved-transport";
-    } else if (
-      summary.invalidCounters ||
-      summary.cacheRead === undefined ||
-      summary.input === undefined ||
-      !Number.isSafeInteger(summary.cacheRead) ||
-      summary.cacheRead < 0 ||
-      summary.cacheRead > summary.input
-    ) {
-      outcome = "unverified";
-      reason = "cache-counters-missing";
-    } else {
-      checks.historyCacheReuse =
-        summary.input >= config.cache.minimumPrefixTokens &&
-        summary.cacheRead >=
-          config.cache.sharedPrefixUpperBoundTokens +
-            config.cache.minimumHistoryCacheTokens;
-      outcome = checks.historyCacheReuse ? "passed" : "failed";
-      reason = checks.historyCacheReuse
-        ? "meaningful-history-reuse"
-        : "insufficient-history-reuse";
-    }
+    if (!checks.observedTransport) throw new Unverified("unobserved-transport");
+    const decision = cacheDecision(
+      foreground,
+      measurements[1],
+      measurements[2],
+      config,
+      model,
+    );
+    outcome = decision.outcome;
+    reason = decision.reason;
+    if (outcome !== "unverified") checks.historyCacheReuse = outcome === "passed";
   } catch (error) {
     if (config.diagnostics && error instanceof Error)
       diagnosticsErrors.push({
@@ -714,7 +701,9 @@ export async function runCheck(
           ? error.message
           : "run-error";
     outcome =
-      reason === "cancelled" || !measurements.some((m) => m.sent)
+      reason === "cancelled" ||
+      error instanceof Unverified ||
+      !measurements.some((m) => m.sent)
         ? "unverified"
         : "failed";
   } finally {

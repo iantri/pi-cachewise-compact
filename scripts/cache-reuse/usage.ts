@@ -20,6 +20,7 @@ export function recordUsage(
   if (!usage) return;
   for (const value of [
     usage.prompt_tokens,
+    usage.total_tokens,
     usage.completion_tokens,
     usage.prompt_tokens_details?.cached_tokens,
     usage.prompt_tokens_details?.cache_write_tokens,
@@ -41,10 +42,20 @@ export function recordUsage(
       usage.prompt_cache_hit_tokens ??
       usage.cached_tokens;
     if (Number.isFinite(cached)) measurement.cacheRead = cached;
+    for (const alias of [usage.prompt_cache_hit_tokens, usage.cached_tokens]) {
+      if (alias !== undefined && alias !== cached)
+        measurement.invalidCounters = true;
+    }
     if (Number.isFinite(usage.prompt_tokens_details?.cache_write_tokens))
       measurement.cacheWrite = usage.prompt_tokens_details.cache_write_tokens;
     if (Number.isFinite(usage.completion_tokens))
       measurement.output = usage.completion_tokens;
+    if (
+      usage.total_tokens !== undefined &&
+      measurement.input !== undefined &&
+      measurement.output !== undefined &&
+      usage.total_tokens !== measurement.input + measurement.output
+    ) measurement.invalidCounters = true;
   } else {
     if (Number.isFinite(usage.input_tokens))
       measurement.input = usage.input_tokens;
@@ -55,4 +66,26 @@ export function recordUsage(
     if (Number.isFinite(usage.output_tokens))
       measurement.output = usage.output_tokens;
   }
+}
+
+/**
+ * Chat Completions includes cache reads and writes in prompt_tokens.
+ * Anthropic reports them separately and can update them on the last stream event.
+ */
+export function totalUsage(
+  raw: UsageMeasurement,
+  api: string,
+  outputCap?: number,
+): UsageMeasurement {
+  const total = { ...raw };
+  if (outputCap !== undefined && raw.output !== undefined && raw.output > outputCap)
+    total.invalidCounters = true;
+  if (api === "anthropic-messages") {
+    const { input, cacheRead, cacheWrite } = raw;
+    total.input =
+      input === undefined || cacheRead === undefined || cacheWrite === undefined
+        ? undefined
+        : input + cacheRead + cacheWrite;
+  }
+  return total;
 }

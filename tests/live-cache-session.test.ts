@@ -71,6 +71,13 @@ async function exercise(
     }
     res.writeHead(200, { "content-type": "text/event-stream" });
     const toolCall = requests.length === ["foreground-tool-call", "summary-tool-call", "continuation-tool-call"].indexOf(scenario) + 1;
+    const isSummary = requests.length === 2;
+    let responseModel = "fictional-model";
+    if (scenario === "model-alias") responseModel = "stable-alias";
+    if (scenario === "model-switch" && isSummary) responseModel = "different-model";
+    const reads = isSummary ? cacheRead : 10000;
+    const shortForeground = scenario === "short-foreground" && requests.length === 1;
+    const promptTokens = shortForeground ? 12000 : inputTokens;
     if (api === "anthropic-messages") {
       const event = (type: string, data: unknown) =>
         res.write(
@@ -81,20 +88,15 @@ async function exercise(
           id: "test",
           type: "message",
           role: "assistant",
-          model: "fictional-model",
+          model: responseModel,
           content: [],
           stop_reason: null,
           stop_sequence: null,
           usage: {
-            input_tokens: 4000,
+            input_tokens: fixtureId && requests.length === 1 ? promptTokens - 10000 : 4000,
             output_tokens: 0,
-            ...(cacheRead === null
-              ? {}
-              : {
-                  cache_read_input_tokens:
-                    requests.length === 2 ? cacheRead : 10000,
-                  cache_creation_input_tokens: 0,
-                }),
+            ...(reads === null ? {} : { cache_read_input_tokens: reads }),
+            cache_creation_input_tokens: 0,
           },
         },
       });
@@ -131,7 +133,7 @@ async function exercise(
       id: "test",
       object: "chat.completion.chunk",
       created: 1,
-      model: "fictional-model",
+      model: responseModel,
       choices: [
         {
           index: 0,
@@ -146,24 +148,17 @@ async function exercise(
       id: "test",
       object: "chat.completion.chunk",
       created: 1,
-      model: "fictional-model",
+      model: responseModel,
       choices: [{ index: 0, delta: {}, finish_reason: toolCall ? "tool_calls" : continuationTruncated() ? "length" : "stop" }],
       usage: {
-        prompt_tokens: inputTokens,
+        prompt_tokens: promptTokens,
         completion_tokens: 30,
-        total_tokens: inputTokens + 30,
-        ...(cacheRead === null
+        total_tokens: promptTokens + 30,
+        ...(reads === null
           ? {}
           : scenario === "alias"
-            ? {
-                prompt_cache_hit_tokens:
-                  requests.length === 2 ? cacheRead : 10000,
-              }
-            : {
-                prompt_tokens_details: {
-                  cached_tokens: requests.length === 2 ? cacheRead : 10000,
-                },
-              }),
+            ? { prompt_cache_hit_tokens: reads }
+            : { prompt_tokens_details: { cached_tokens: reads } }),
       },
     });
     res.end("data: [DONE]\n\n");
@@ -539,20 +534,35 @@ test("live checker attributes meaningful cache reuse to optimized compaction thr
   assert.doesNotMatch(JSON.stringify(report), /<compaction-summary>/);
 });
 
-test("impossible summary cache counters cannot pass even when foreground cache reads are positive", async (t) => {
-  const run = await exercise(t, 13000);
-  assert.equal(run.result.outcome, "unverified");
-});
+for (const api of ["openai-completions", "anthropic-messages"]) {
+  for (const [count, outcome, reason] of [
+    [0, "failed", "insufficient-history-reuse"],
+    [100, "failed", "insufficient-history-reuse"],
+    [null, "unverified", "cache-counters-missing"],
+    [1000000, "unverified", api === "anthropic-messages" ? "usage-exceeds-limits" : "cache-counters-invalid"],
+  ] as const) {
+    test(`${api}: summary cache count ${count} produces ${outcome}`, async (t) => {
+      const run = await exercise(t, count, api, false, {}, "normal", "100k");
+      const report = JSON.parse(await readFile(join(run.result.directory, "result.json"), "utf8"));
+      assert.equal(report.outcome, outcome, JSON.stringify(report));
+      assert.equal(report.reason, reason);
+      assert.equal(report.requests[0].input, report.fixture.referenceTokens + 4096);
+    });
+  }
 
-for (const [count, outcome] of [
-  [0, "failed"],
-  [100, "failed"],
-  [null, "unverified"],
-] as const) {
-  test(`summary cache count ${count} produces ${outcome}`, async (t) => {
-    const run = await exercise(t, count);
-    assert.equal(run.result.outcome, outcome);
-  });
+  for (const [scenario, outcome, reason] of [
+    ["short-foreground", "unverified", "cache-read-exceeds-foreground"],
+    ["model-switch", "unverified", "response-model-changed"],
+    ["model-alias", "passed", "meaningful-history-reuse"],
+  ]) {
+    test(`${api}: ${scenario} produces ${outcome}`, async (t) => {
+      const run = await exercise(t, 85000, api, false, {}, scenario, "100k");
+      const report = JSON.parse(await readFile(join(run.result.directory, "result.json"), "utf8"));
+      assert.equal(report.outcome, outcome, JSON.stringify(report));
+      assert.equal(report.reason, reason);
+      assert.equal(report.checks.continuationCompleted, true);
+    });
+  }
 }
 test("Anthropic reports uncached input separately from cache reads", async (t) => {
   const run = await exercise(t, 10000, "anthropic-messages");
