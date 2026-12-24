@@ -129,6 +129,12 @@ interface NativeInvocation {
   operation?: Operation;
 }
 
+interface UnsavedStatus {
+  sessionId: string;
+  leafId: string | null;
+  metadata: OperationMetadata;
+}
+
 const metadataType = "cachewise-compact-operation";
 
 function nativeSourceId(ctx: ExtensionContext) {
@@ -146,9 +152,16 @@ function reportedUsage(usage: Usage | undefined): ReportedUsage | null {
     cacheRead: measured(usage.cacheRead), cacheWrite: measured(usage.cacheWrite) };
 }
 
-function lastStatus(ctx: ExtensionContext): string {
-  const entry = ctx.sessionManager.getBranch().findLast((entry) => entry.type === "custom" && entry.customType === metadataType);
-  const last = entry?.type === "custom" ? entry.data as OperationMetadata | undefined : undefined;
+function lastStatus(ctx: ExtensionContext, unsaved: UnsavedStatus | undefined): string {
+  const branch = ctx.sessionManager.getBranch();
+  const useUnsaved = unsaved?.sessionId === ctx.sessionManager.getSessionId() &&
+    (unsaved.leafId === null || branch.some((entry) => entry.id === unsaved.leafId));
+  // After a reload, an unrecorded compaction still supersedes any older status.
+  const entry = branch.findLast((entry) => entry.type === "compaction" ||
+    (entry.type === "custom" && entry.customType === metadataType));
+  if (!useUnsaved && entry?.type === "compaction") return "Last: compaction saved without operation status.";
+  const saved = entry?.type === "custom" ? entry.data as OperationMetadata | undefined : undefined;
+  const last = useUnsaved ? unsaved.metadata : saved;
   if (last?.version !== 1) return "Last: none";
   const value = (number: number | null | undefined) => number ?? "unknown";
   return `Last: ${last.outcome}${last.nativeRequested ? " (explicit native request)" : ""}\nTrigger: ${last.trigger}` +
@@ -156,7 +169,8 @@ function lastStatus(ctx: ExtensionContext): string {
     `\nCache: read ${value(last.summaryUsage?.cacheRead)}, write ${value(last.summaryUsage?.cacheWrite)}` +
     `\nContext tokens (estimated): ${value(last.contextTokensBefore)} before, ${value(last.contextTokensAfter)} after` +
     (last.discardedAttemptUsage ? `\nDiscarded attempt usage (separate from Pi totals): input ${value(last.discardedAttemptUsage.input)}, output ${value(last.discardedAttemptUsage.output)}` : "") +
-    (last.reason ? `\nReason: ${last.reason}` : "");
+    (last.reason ? `\nReason: ${last.reason}` : "") +
+    (useUnsaved ? "\nOperation status was not saved." : "");
 }
 
 const help = `Use these commands in the terminal, or send them as the message of an RPC prompt command.
@@ -175,9 +189,22 @@ export function registerControls(pi: ExtensionAPI, options: ControlOptions) {
   const nativeInvocation = new AsyncLocalStorage<NativeInvocation>();
   let nativePending = false;
   let active: Operation | undefined;
+  let unsavedStatus: UnsavedStatus | undefined;
   const agentDir = settingsDirectory();
   const settingsPath = join(agentDir, "cachewise-compact.json");
   let settings = loadSettings(settingsPath);
+
+  const recordStatus = (ctx: ExtensionContext, metadata: OperationMetadata) => {
+    try {
+      pi.appendEntry(metadataType, metadata);
+      unsavedStatus = undefined;
+    } catch {
+      unsavedStatus = {
+        sessionId: ctx.sessionManager.getSessionId(), leafId: ctx.sessionManager.getLeafId(), metadata,
+      };
+      ctx.ui.notify("Could not save compaction status. This status will be lost on reload.", "warning");
+    }
+  };
 
   const selected = () => settings.providers.join(", ") || "none";
   const save = async (change: (settings: Settings) => void, ctx: ExtensionContext) => {
@@ -203,7 +230,7 @@ export function registerControls(pi: ExtensionAPI, options: ControlOptions) {
         const availability = !settings.enabled ? "off" : !settings.providers.length ? "inactive: no providers selected"
           : !ctx.model || !settings.providers.includes(ctx.model.provider) ? "inactive: current provider not selected"
           : "eligible when request compatibility is established";
-        ctx.ui.notify(`Cache compaction: ${settings.enabled ? "on" : "off"}\nSelected: ${selected()}\nCurrent: ${ctx.model?.provider ?? "none"}\nAvailability: ${availability}\n${lastStatus(ctx)}\nBuilt-in failure/cancellation outcomes may be unavailable; see Pi’s operation error.`, "info");
+        ctx.ui.notify(`Cache compaction: ${settings.enabled ? "on" : "off"}\nSelected: ${selected()}\nCurrent: ${ctx.model?.provider ?? "none"}\nAvailability: ${availability}\n${lastStatus(ctx, unsavedStatus)}\nBuilt-in failure/cancellation outcomes may be unavailable; see Pi’s operation error.`, "info");
       } else if (command === "providers") {
         const available = new Set(ctx.modelRegistry.getAll().map((model) => model.provider));
         const ids = new Set([...available, ...settings.providers, ...(ctx.model ? [ctx.model.provider] : [])]);
@@ -256,7 +283,7 @@ export function registerControls(pi: ExtensionAPI, options: ControlOptions) {
       contextTokensAfter: options.estimateContext(ctx),
       ...(operation?.candidate?.reason ? { reason: operation.candidate.reason } : {}),
     };
-    pi.appendEntry(metadataType, metadata);
+    recordStatus(ctx, metadata);
   });
 
   // Do not subscribe to session_compact_failed on Pi 1.0.2: awaiting that
@@ -270,48 +297,42 @@ export function registerControls(pi: ExtensionAPI, options: ControlOptions) {
         ctx.ui.notify("Busy: wait for the current operation before requesting native compaction.", "warning");
         return;
       }
-      nativePending = true;
       const invocation: NativeInvocation = {
         active: true, started: performance.now(), sessionId: ctx.sessionManager.getSessionId(),
         sourceId: nativeSourceId(ctx), focus: args,
       };
+      nativePending = true;
       try {
         // Pi starts compact() in this call's async chain. A scoped marker
         // reaches its hook without arming a flag that another invocation could consume.
-        await new Promise<void>((resolve) => nativeInvocation.run(invocation, () => {
-          ctx.compact({
-            customInstructions: args,
-            onComplete: () => {
-              const entry = ctx.sessionManager.getBranch().findLast((entry) => entry.type === "compaction");
-              ctx.ui.notify(entry?.fromHook ? "Another extension supplied this summary; it was not native compaction."
-                : "Native compaction completed.", entry?.fromHook ? "warning" : "info");
-              resolve();
-            },
-            onError: (error) => {
-              const operation = invocation.operation;
-              const noOp = /Nothing to compact|Already compacted/.test(error.message);
-              // Pi also cancels when an extension returns { cancel: true } without aborting the signal.
-              const aborted = operation?.signal.aborted === true || error.message === "Compaction cancelled";
-              const reason = aborted ? "Native compaction was cancelled." : noOp ? "Pi found no eligible material to compact."
-                : "Native compaction failed. See Pi's operation error.";
-              if (ctx.sessionManager.getSessionId() === invocation.sessionId) {
-                const metadata: OperationMetadata = {
-                  version: 1, outcome: aborted ? "cancelled" : noOp ? "no-op" : "failed",
-                  trigger: "manual", nativeRequested: true,
-                  durationMs: Math.max(0, Math.round(performance.now() - invocation.started)),
-                  summaryUsage: null, discardedAttemptUsage: reportedUsage(operation?.candidate?.usage),
-                  contextTokensBefore: operation?.before ?? null, contextTokensAfter: null,
-                  reason,
-                };
-                pi.appendEntry(metadataType, metadata);
-              }
-              if (active === operation) active = undefined;
-              ctx.ui.notify(reason, "warning");
-              resolve();
-            },
-          });
+        const error = await new Promise<Error | undefined>((resolve) => nativeInvocation.run(invocation, () => {
+          ctx.compact({ customInstructions: args, onComplete: () => resolve(undefined), onError: resolve });
         }));
+        if (!error) {
+          const entry = ctx.sessionManager.getBranch().findLast((entry) => entry.type === "compaction");
+          ctx.ui.notify(entry?.fromHook ? "Another extension supplied this summary. Pi did not use native compaction."
+            : "Native compaction completed.", entry?.fromHook ? "warning" : "info");
+          return;
+        }
+        const operation = invocation.operation;
+        const noOp = /Nothing to compact|Already compacted/.test(error.message);
+        // Pi also cancels when an extension returns { cancel: true } without aborting the signal.
+        const aborted = operation?.signal.aborted === true || error.message === "Compaction cancelled";
+        const reason = aborted ? "Native compaction was cancelled." : noOp ? "Pi found no eligible material to compact."
+          : "Native compaction failed. See Pi's operation error.";
+        ctx.ui.notify(reason, "warning");
+        if (ctx.sessionManager.getSessionId() === invocation.sessionId) {
+          recordStatus(ctx, {
+            version: 1, outcome: aborted ? "cancelled" : noOp ? "no-op" : "failed",
+            trigger: "manual", nativeRequested: true,
+            durationMs: Math.max(0, Math.round(performance.now() - invocation.started)),
+            summaryUsage: null, discardedAttemptUsage: reportedUsage(operation?.candidate?.usage),
+            contextTokensBefore: operation?.before ?? null, contextTokensAfter: null,
+            reason,
+          });
+        }
       } finally {
+        if (active === invocation.operation) active = undefined;
         invocation.active = false;
         nativePending = false;
       }

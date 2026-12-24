@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
@@ -276,6 +278,69 @@ for (const outcome of ["failed", "cancelled"] as const) {
     await h.session.compact();
     assert.ok(h.requests[4].tools?.length);
     assert.equal(h.requests.length, 5);
+    assert.deepEqual(h.extensionErrors, []);
+  });
+}
+
+for (const outcome of ["failed", "native-requested"]) {
+  test(`a status write failure preserves the ${outcome} outcome and leaves the native command usable`, { timeout: 15000 }, async (t) => {
+    const completed = outcome === "native-requested";
+    const h = await createHarness(t, { replies: ["Recorded.", "Recorded.", "Recent.",
+      completed ? summary : { text: "Incomplete", stop: "length" }, "Continued.", "Latest.", wrappedSummary(summary)] });
+    await h.session.prompt("/compact-native");
+    await h.session.prompt(olderConstraint);
+    await h.session.prompt(olderTask);
+    await h.session.prompt(recent);
+    const sessionFile = h.sessionManager.getSessionFile()!;
+    const before = h.sessionManager.getBranch();
+    assert.ok(before.some((entry) => entry.type === "custom" && entry.customType === "cachewise-compact-operation"));
+    h.notifications.length = 0;
+
+    // Fail only the status append so Pi exercises its rollback on a real session file.
+    const append = fs.appendFileSync;
+    let writes = 0;
+    fs.appendFileSync = (path, data, options) => {
+      if (path === sessionFile && JSON.parse(String(data)).customType === "cachewise-compact-operation") {
+        writes++;
+        throw new Error("Synthetic private session error");
+      }
+      append(path, data, options);
+    };
+    syncBuiltinESMExports();
+    try {
+      await h.session.prompt("/compact-native keep the parser constraint");
+    } finally {
+      fs.appendFileSync = append;
+      syncBuiltinESMExports();
+    }
+    assert.equal(writes, 1);
+    assert.equal(h.requests.length, 4);
+    assert.ok(h.notifications.some(({ message }) => message.startsWith(completed
+      ? "Native compaction completed." : "Native compaction failed.")));
+    assert.ok(h.notifications.some(({ message, type }) => type === "warning" && /could not save compaction status/i.test(message)));
+    await h.session.prompt("/cachewise-compact status");
+    const status = h.notifications.at(-1)!.message;
+    assert.ok(status.includes(`Last: ${outcome} (explicit native request)`));
+    assert.match(status, /not saved/i);
+    assert.doesNotMatch(JSON.stringify(h.notifications), /Synthetic private|keep the parser constraint|A_ONLY_CONSTRAINT/);
+    const saved = SessionManager.open(sessionFile).getBranch();
+    assert.deepEqual(saved, h.sessionManager.getBranch());
+    assert.deepEqual(saved.slice(before.length).map((entry) => entry.type), completed ? ["compaction"] : []);
+
+    await h.session.prompt(olderTask);
+    await h.session.prompt(recent);
+    await h.session.compact();
+    assert.equal(h.requests.length, 7);
+    assert.ok(h.requests[6].tools?.length, "The next ordinary compaction optimizes");
+    await h.session.prompt("/cachewise-compact status");
+    assert.match(h.notifications.at(-1)!.message, /Last: optimized/);
+    assert.doesNotMatch(h.notifications.at(-1)!.message, /not saved/i);
+    h.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 100000 } });
+    await h.session.prompt("/compact-native");
+    assert.match(h.notifications.at(-1)!.message, /no eligible material/i);
+    const reopened = SessionManager.open(sessionFile).getBranch();
+    assert.deepEqual(reopened, h.sessionManager.getBranch());
+    assert.deepEqual(reopened.slice(0, saved.length), saved);
     assert.deepEqual(h.extensionErrors, []);
   });
 }
