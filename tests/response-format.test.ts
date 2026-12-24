@@ -104,24 +104,27 @@ for (const api of ["openai-completions", "anthropic-messages"] as const) {
     assert.deepEqual(h.extensionErrors, []);
   });
 
-  for (const maxTokens of [819, 850, 851]) {
-    test(`${api}: output limit ${maxTokens} preserves the answer plus wrapper or falls back before dispatch`, async (t) => {
-      const optimized = maxTokens === 851;
-      const h = await createHarness(t, { api, maxTokens, replies: [
-        "Recorded.", "Recorded.", "Recent.", optimized ? wrappedSummary(summary) : summary,
-      ] });
-      await h.session.prompt(olderConstraint);
-      await h.session.prompt(olderTask);
-      await h.session.prompt(recent);
-      assert.equal((await h.session.compact()).summary, summary);
-      assert.equal(h.requests.length, 4, "An insufficient model limit must not dispatch an optimized request");
-      const request = h.requests[3];
-      const requestLimit = request.max_tokens ?? request.max_completion_tokens;
-      assert.equal(requestLimit, maxTokens);
-      assert.equal(Boolean(request.tools?.length), optimized);
-      assert.equal(h.sessionManager.getBranch().findLast((entry) => entry.type === "compaction")?.fromHook, optimized);
-      assert.deepEqual(h.extensionErrors, []);
-    });
+  for (const [maxTokens, reserveTokens] of [[32768, 16384], [32768, 0], [8192, 16384]]) {
+    for (const optimized of [false, true]) {
+      const path = optimized ? "optimized" : "native";
+      test(`${api}: ${path} summary uses the full ${maxTokens} tokens with a ${reserveTokens} reserve`, async (t) => {
+        const h = await createHarness(t, {
+          api, maxTokens, reserveTokens, contextWindow: 65536, configure: optimized,
+          replies: ["Recorded.", "Recorded.", "Recent.", optimized ? wrappedSummary(summary) : summary],
+        });
+        await h.session.prompt(olderConstraint);
+        await h.session.prompt(olderTask);
+        await h.session.prompt(recent);
+        assert.equal((await h.session.compact()).summary, summary);
+        assert.equal(h.requests.length, 4);
+        const request = h.requests[3];
+        assert.equal(request.max_tokens ?? request.max_completion_tokens, maxTokens);
+        assert.equal(Boolean(request.tools?.length), optimized);
+        assert.equal(JSON.stringify(request).includes("<compaction-summary>"), optimized);
+        assert.equal(h.sessionManager.getBranch().findLast((entry) => entry.type === "compaction")?.fromHook, optimized);
+        assert.deepEqual(h.extensionErrors, []);
+      });
+    }
   }
 }
 

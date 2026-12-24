@@ -8,7 +8,9 @@ The goal is **less waiting without materially worse task continuity, lost work, 
 
 A small deviation from stock behaviour: When both completed turns and the beginning of a split turn are discarded, native Pi summarizes them in separate requests, each receiving its own source material. An appended request sees all discarded history together. Reproducing the native division would rely on the model to enforce two source scopes within that shared input and keep the resulting summaries consistent. We instead ask for one coherent checkpoint of the state at the end of the discarded history, followed by concise continuation context that keeps the interrupted request and unfinished work visible. The aim is useful context for continuation without asking the model to reproduce a separation that native Pi establishes through separate inputs.
 
-This changes only the mixed split-turn prompt. The history selection, summary objectives, combined summary budget, and preserved request prefix stay the same; recent history remains unchanged. Ordinary and split-only compaction keep their existing behavior.
+Pi and its provider adapter set the output limit for each summary request from the model limit and available context. The summary markers and whitespace count toward that limit. A mixed split turn gets one request's allowance. The compaction reserve controls when Pi starts compaction. Setting it to zero leaves the output limit unchanged for the same input.
+
+The optimized request includes the system prompt, tools, discarded history and full summary instructions. It can leave a different amount of room for output than a native request. If there is too little room for a summary or the request would change the model's thinking settings, pi-cachewise-compact uses native compaction.
 
 ![Standard Pi compaction builds a separate summarization request with older history serialized as text. pi-cachewise-compact preserves the system, tools, and older message prefix, then appends summary instructions so cached computation can be reused. Both continue with a summary and unchanged recent history; cache reuse is not guaranteed.](docs/images/compaction-comparison-v5.png)
 

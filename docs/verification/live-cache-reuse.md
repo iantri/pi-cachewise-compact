@@ -50,9 +50,9 @@ All paths must be absolute. Tilde expansion is not performed. Configuration and 
 | `thinking` | `off`, `minimal`, `low`, `medium`, or `high`, as supported by the model. |
 | `cacheRetention` | Pi adapter retention option: `short` (default) or `long`. Applied consistently to all three requests. Provider support varies. |
 | `contextTokens` | Explicit working context cap, no larger than the selected model's limit. |
-| `reserveTokens` | Pi compaction reserve. Pi derives the substantive summary allowance from this. |
+| `reserveTokens` | Pi compaction trigger setting. The checker requires a positive value for its local fit checks. |
 | `keepRecentTokens` | Pi's retained-tail target; Pi chooses the actual A/B boundary. |
-| `maxOutputTokens` | Foreground and continuation output cap. This does not replace Pi's summary budget. |
+| `maxOutputTokens` | Output cap for foreground and continuation requests only. |
 | `timeoutSeconds` | Total live-run timeout, at most 1,500 seconds. |
 | `diagnostics` | Save request bodies, model responses and structured error details in `diagnostics.json`. Defaults to `false`. |
 | `cache.minimumPrefixTokens` | Provider/model cache eligibility threshold used for local screening. |
@@ -60,7 +60,9 @@ All paths must be absolute. Tilde expansion is not performed. Configuration and 
 | `cache.minimumHistoryCacheTokens` | Required cache reads beyond that shared-prefix bound. Choose a meaningful amount of A. |
 | `cache.retentionSeconds` | Maximum allowed foreground-to-summary dispatch gap for this check. It is not a promise that the provider retains cache entries that long. |
 
-The example's numerical settings are starting points, not provider guarantees. The local fit screen uses the reference tokenizer with a 20% margin, a shared-prefix allowance, and output headroom. Actual serialized requests are screened again; provider-reported foreground input also constrains summary headroom. Tokenizers differ, so a locally valid fixture can still be unsuitable for a particular provider.
+Allow room for the model's full output limit when choosing `contextTokens`. Pi and its adapter fit each summary request to the model's context window using the system prompt, tools, discarded history and full instruction. The output allowance includes the summary markers and whitespace. A mixed split turn gets one request's allowance. Pi accepts a zero compaction reserve without reducing that allowance.
+
+The checker also applies its own fit checks. The initial estimate includes a 20% margin on the reference token count, a shared-prefix allowance, the reserve and output headroom. The checker screens provider-reported foreground input against the reserve and checks each serialized request with its actual output cap against `contextTokens`. A fixture can pass the initial estimate and still leave too little room for the summary.
 
 The checker follows Pi's Chat Completions cache-read precedence: `usage.prompt_tokens_details.cached_tokens`, then `usage.prompt_cache_hit_tokens`, then `usage.cached_tokens`. It also recognizes Anthropic Messages `cache_read_input_tokens`. Anthropic's total input includes uncached input, cache reads, and cache creation. Missing counters stay unknown. Unsupported protocols are rejected. The fake-provider suite covers both protocols; fake responses do not establish live compatibility or cache reuse.
 

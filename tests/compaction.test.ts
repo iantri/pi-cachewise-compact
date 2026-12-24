@@ -47,7 +47,7 @@ test(`${api}: compaction reuses the discarded prefix and retains the recent turn
   assert.match(JSON.stringify(maintenance.messages.at(-1)), /Use this EXACT format:/);
   assert.match(JSON.stringify(maintenance.messages.at(-1)), /exactly one <compaction-summary> block, closed by <\/compaction-summary>/);
   assert.match(JSON.stringify(maintenance.messages.at(-1)), /Preserve exact file paths, function names, and error messages/);
-  assert.equal(maintenance.max_tokens ?? maintenance.max_completion_tokens, 851);
+  assert.equal(maintenance.max_tokens ?? maintenance.max_completion_tokens, 4096);
 
   const compactions = sessionManager.getBranch().filter((entry) => entry.type === "compaction");
   assert.equal(compactions.length, 1);
@@ -284,7 +284,7 @@ test(`${api}: split-turn compaction uses the dedicated checkpoint and persists t
   assert.match(instruction, /Only summarize information explicitly present above\. Do not infer or recreate later messages\./);
   assert.ok(!instruction.includes("## Goal"), "A split-only checkpoint must not request the generic history format");
   assert.match(instruction, /Keep the streaming constraint\./);
-  assert.equal(maintenance.max_tokens ?? maintenance.max_completion_tokens, 544);
+  assert.equal(maintenance.max_tokens ?? maintenance.max_completion_tokens, 4096);
   const compaction = sessionManager.getBranch().findLast((entry) => entry.type === "compaction")!;
   assert.equal(compaction.type, "compaction");
   if (compaction.type !== "compaction") assert.fail("Expected committed compaction");
@@ -301,7 +301,7 @@ test(`${api}: split-turn compaction uses the dedicated checkpoint and persists t
 test("split-only compaction preserves the previous summary verbatim without budgeting a rewrite", async (t) => {
   const priorSummary = "## Goal\nKeep EXACT prior wording.  \n\n## Next Steps\n1. Finish the parser.\n<compaction-summary>Legacy literal markers</compaction-summary>\n";
   const turnSummary = "## Original Request\nKeep parsing streaming.\n\n## Progress So Far\n- Read parser.ts.\n\n## Context Needed to Continue\n- The parser is unfinished.";
-  const h = await createHarness(t, { replies: ["Recorded.",
+  const h = await createHarness(t, { reserveTokens: 0, replies: ["Recorded.",
     { tool: { name: "read", arguments: { path: "parser.ts" } } },
     "B_SPLIT_SUFFIX: " + "Retained content. ".repeat(100), "Preamble\n" + wrappedSummary(turnSummary) + "\nTrailing text",
   ] });
@@ -325,7 +325,7 @@ test("split-only compaction preserves the previous summary verbatim without budg
   assert.match(instruction, /## Original Request/);
   assert.ok(!instruction.includes("## Goal"));
   assert.ok(!instruction.includes("Update the existing structured summary"));
-  assert.equal(maintenance.max_tokens ?? maintenance.max_completion_tokens, 544);
+  assert.equal(maintenance.max_tokens ?? maintenance.max_completion_tokens, 4096);
   assert.equal(result.summary, `${priorSummary}\n\n---\n\n**Turn Context (split turn):**\n\n${turnSummary}\n\n<read-files>\nparser.ts\n</read-files>`);
   assert.ok(!result.summary.includes("No prior history."));
   assert.equal(result.firstKeptEntryId, kept.id);
@@ -341,7 +341,7 @@ test(`${api}: mixed split-turn compaction checkpoints all A${withPreviousSummary
   const splitRequest = "MIXED_SPLIT_REQUEST: preserve exact parser behavior.";
   const turnSummary = "## Original Request\nPreserve parser behavior.\n\n## Progress So Far\n- Read parser.ts.\n\n## Context Needed to Continue\n- Keep the parser streaming.";
   const mixedSummary = `${summary}\n\n## Continuation Context\n${turnSummary}`;
-  const h = await createHarness(t, { api, replies: [
+  const h = await createHarness(t, { api, reserveTokens: 0, replies: [
     { tool: { name: "read", arguments: { path: "earlier.ts" } } }, "Earlier task recorded.",
     { tool: { name: "read", arguments: { path: "parser.ts" } } },
     "B_MIXED_SUFFIX: " + "Retained content. ".repeat(100), "Preamble\n" + wrappedSummary(mixedSummary) + "\nTrailing text",
@@ -396,7 +396,7 @@ test(`${api}: mixed split-turn compaction checkpoints all A${withPreviousSummary
   assert.ok(!instruction.includes("# Turn Context"));
   assert.match(instruction, /Keep the EOF test requirement\./);
   assert.match(instruction, /Place all sections inside that single block/);
-  assert.equal(maintenance.max_tokens ?? maintenance.max_completion_tokens, 1363);
+  assert.equal(maintenance.max_tokens ?? maintenance.max_completion_tokens, 4096);
   assert.equal(result.summary, `${mixedSummary}\n\n<read-files>\nearlier.ts\nparser.ts\n</read-files>`);
   assert.ok(!result.summary.includes("No prior history."));
   assert.equal(result.firstKeptEntryId, kept.id);
@@ -468,20 +468,25 @@ test(`${api}: ${ambiguity} uses native compaction instead of an ambiguous reques
 }
 }
 
-test("insufficient summary headroom uses native compaction without sending an optimized request", async (t) => {
-  const { session, sessionManager, requests } = await createHarness(t, { contextWindow: 2500, replies: [
-    "Recorded.", "Recorded.", "Recent.", summary,
-  ] });
-  await session.prompt(olderConstraint);
-  await session.prompt(olderTask);
-  await session.prompt(recent);
-  await session.compact();
-  assert.equal(requests.length, 4);
-  assert.equal(requests.at(-1)!.tools, undefined);
-  const compaction = sessionManager.getBranch().findLast((entry) => entry.type === "compaction")!;
-  assert.equal(compaction.type, "compaction");
-  assert.equal(compaction.type === "compaction" && compaction.fromHook, false);
-});
+for (const api of ["openai-completions", "anthropic-messages"] as const) {
+  test(`${api}: insufficient summary headroom uses native compaction without sending an optimized request`, async (t) => {
+    const h = await createHarness(t, { api, contextWindow: 7400, replies: [
+      "Recorded.", "Recorded.", "Recent.", summary,
+    ] });
+    await h.session.prompt(olderConstraint);
+    await h.session.prompt(olderTask);
+    await h.session.prompt(recent);
+    // Pi clamps the optimized request to one token. The shorter native input still fits.
+    await h.session.compact("Keep the parser streaming. ".repeat(120));
+    assert.equal(h.requests.length, 4);
+    const request = h.requests[3];
+    assert.equal(request.tools, undefined);
+    const limit = request.max_tokens ?? request.max_completion_tokens;
+    assert.ok(limit && limit > 1);
+    assert.equal(h.sessionManager.getBranch().findLast((entry) => entry.type === "compaction")?.fromHook, false);
+    assert.deepEqual(h.extensionErrors, []);
+  });
+}
 
 test("a non-saving summary is discarded before one native fallback", async (t) => {
   const { session, sessionManager, requests } = await createHarness(t, { replies: [
@@ -572,50 +577,80 @@ test("Anthropic summary preserves Pi's configured thinking budget", async (t) =>
   assert.deepEqual(requests.at(-1)!.tools, foreground.tools);
 });
 
-
-for (const contextWindow of [8566, 32768]) {
-  test(`Anthropic preserves the native answer allowance with thinking (${contextWindow} context tokens)`, async (t) => {
-    const h = await createHarness(t, {
-      api: "anthropic-messages", reasoning: true, reserveTokens: 2048, contextWindow,
-      replies: ["Recorded.", "Recorded.", "Recent.", wrappedSummary(summary)],
-    });
-    h.session.setThinkingLevel("minimal");
-    await h.session.prompt(olderConstraint);
-    await h.session.prompt(olderTask);
-    await h.session.prompt(recent);
-    const foregroundThinking = h.requests[2].thinking;
-    await h.session.compact();
-    assert.equal(h.requests.length, 4, "A rejected optimized request must not reach HTTP or retry native compaction");
-    const request = h.requests[3];
-    assert.deepEqual(request.thinking, foregroundThinking);
-    assert.equal((request.thinking as { budget_tokens: number }).budget_tokens, 1024);
-    if (contextWindow === 32768) {
-      assert.equal(request.max_tokens, 2694,
-        "Keep 1638 answer tokens and 1024 thinking tokens, plus 32 wrapper tokens for optimization");
-    } else {
-      assert.equal(request.max_tokens, 3010);
+for (const api of ["openai-completions", "anthropic-messages"] as const) {
+  test(`${api}: tight context limits each summary by its own input and preserves thinking`, async (t) => {
+    let nativeLimit: number;
+    for (const optimized of [false, true]) {
+      await t.test(optimized ? "optimized" : "native", async (t) => {
+        const h = await createHarness(t, {
+          api, configure: optimized, reasoning: true, reserveTokens: 0, contextWindow: 9400,
+          replies: ["Recorded.", "Recorded.", "Recent.", optimized ? wrappedSummary(summary) : summary],
+        });
+        if (api === "openai-completions") {
+          h.modelRuntime.registerProvider(h.model.provider, {
+            api, baseUrl: h.model.baseUrl, apiKey: "dummy-local-test-key",
+            models: [{ ...h.model, compat: { supportsThinkingTokenBudget: true } }],
+          });
+          await h.session.setModel(h.modelRuntime.getModel(h.model.provider, h.model.id)!);
+        }
+        h.session.setThinkingLevel("minimal");
+        await h.session.prompt(olderConstraint);
+        await h.session.prompt(olderTask);
+        await h.session.prompt(recent);
+        await h.session.compact("Keep the parser streaming. ".repeat(30));
+        assert.equal(h.requests.length, 4);
+        const request = h.requests[3];
+        const limit = request.max_tokens ?? request.max_completion_tokens;
+        assert.ok(limit && limit >= 2048 && limit < h.model.maxTokens);
+        if (optimized) assert.ok(limit < nativeLimit, "The optimized input needs more context than the native one");
+        else nativeLimit = limit;
+        const foreground = h.requests[2];
+        if (api === "anthropic-messages") {
+          assert.deepEqual(request.thinking, foreground.thinking);
+          assert.equal((request.thinking as { budget_tokens: number }).budget_tokens, 1024);
+        } else {
+          assert.equal(request.thinking_token_budget, foreground.thinking_token_budget);
+          assert.equal(request.thinking_token_budget, 1024);
+        }
+        assert.equal(Boolean(request.tools?.length), optimized);
+        assert.equal(h.sessionManager.getBranch().findLast((entry) => entry.type === "compaction")?.fromHook, optimized);
+        assert.deepEqual(h.extensionErrors, []);
+      });
     }
-    const entry = h.sessionManager.getBranch().findLast((entry) => entry.type === "compaction")!;
-    assert.equal(entry.fromHook, contextWindow === 32768);
-    assert.equal(Boolean(request.tools?.length), contextWindow === 32768);
-    assert.deepEqual(h.extensionErrors, []);
   });
-}
 
-test("mixed split-turn budgets that cannot fit one response use native summarization", async (t) => {
-  const h = await createHarness(t, { reserveTokens: 8192, replies: [
-    "Earlier task recorded.", { tool: { name: "read", arguments: { path: "parser.ts" } } },
-    "B_SPLIT_SUFFIX: " + "Retained content. ".repeat(100), summary, summary,
-  ] });
-  await writeFile(join(h.cwd, "parser.ts"), "A_TOOL_OUTPUT: " + "function parse() {}\n".repeat(100));
-  await h.session.prompt(olderTask);
-  await h.session.prompt(olderConstraint);
-  await h.session.compact();
-  const entry = h.sessionManager.getBranch().findLast((entry) => entry.type === "compaction")!;
-  assert.equal(entry.fromHook, false);
-  assert.equal(h.requests.length, 5, "Native history and split-prefix summaries preserve both budgets");
-  for (const request of h.requests.slice(3)) {
-    assert.equal(request.tools, undefined);
-    assert.equal(request.max_tokens ?? request.max_completion_tokens, 4096);
+  for (const mixed of [false, true]) {
+    for (const optimized of [false, true]) {
+      const path = optimized ? "optimized" : "native";
+      const kind = mixed ? "mixed split-turn" : "split-only";
+      test(`${api}: ${path} ${kind} compaction uses one model limit per request`, async (t) => {
+        const h = await createHarness(t, { api, configure: optimized, reserveTokens: 16384 });
+        if (mixed) {
+          h.replies.push("Earlier task recorded.");
+          await h.session.prompt(olderTask);
+        } else {
+          h.sessionManager.appendCompaction("EXACT prior summary.", null, 2020);
+          h.session.refreshContext();
+        }
+        h.replies.push(recent);
+        await h.session.prompt(olderConstraint);
+        const retained = h.sessionManager.getBranch().at(-1)!;
+        const before = h.requests.length;
+        h.replies.push(optimized ? wrappedSummary(summary) : summary);
+        if (mixed && !optimized) h.replies.push("Turn context.");
+        const result = await h.session.compact();
+        const requests = h.requests.slice(before);
+        assert.equal(requests.length, mixed && !optimized ? 2 : 1);
+        for (const request of requests) {
+          assert.equal(Boolean(request.tools?.length), optimized);
+          assert.equal(request.max_tokens ?? request.max_completion_tokens, h.model.maxTokens);
+          assert.doesNotMatch(JSON.stringify(request), /B_ONLY_CANARY/);
+        }
+        if (!mixed) assert.ok(result.summary.startsWith("EXACT prior summary.\n\n---"));
+        assert.equal(result.firstKeptEntryId, retained.id);
+        assert.equal(h.sessionManager.getBranch().findLast((entry) => entry.type === "compaction")?.fromHook, optimized);
+        assert.deepEqual(h.extensionErrors, []);
+      });
+    }
   }
-});
+}

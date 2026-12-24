@@ -10,6 +10,7 @@ Releases use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - **Breaking change.** Upgrade Pi to 1.8.0 or newer before updating pi-cachewise-compact. Pi now restores session state after a failed write. Your existing settings still work.
+- Let Pi set the summary output limit even with a zero compaction reserve. The summary markers count toward that limit. Mixed split turns still use one optimized request.
 
 ### Fixed
 

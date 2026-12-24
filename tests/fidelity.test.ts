@@ -190,9 +190,29 @@ test("Anthropic falls back when tight headroom changes the foreground thinking b
   assert.deepEqual(h.extensionErrors, []);
 });
 
+test("Anthropic falls back when the same fixed thinking budget would consume the entire response", async (t) => {
+  const h = await createHarness(t, {
+    api: "anthropic-messages", reasoning: true, contextWindow: 9400,
+    replies: ["Recorded.", "Recorded.", "Recent.", summary],
+  });
+  h.session.setThinkingLevel("minimal");
+  await h.session.prompt(olderConstraint);
+  await h.session.prompt(olderTask);
+  await h.session.prompt(recent);
+  assert.equal((h.requests[2].thinking as { budget_tokens: number }).budget_tokens, 1024);
+
+  // Pi can serialize 1024 thinking tokens even when max_tokens is smaller.
+  await h.session.compact("Keep the parser streaming. ".repeat(245));
+
+  assert.equal(h.requests.length, 4);
+  assert.equal(h.requests[3].tools, undefined);
+  assert.equal(h.sessionManager.getBranch().findLast((entry) => entry.type === "compaction")?.fromHook, false);
+  assert.deepEqual(h.extensionErrors, []);
+});
+
 test("Chat Completions rejects a changed serialized thinking-token budget", async (t) => {
   const h = await createHarness(t, {
-    reasoning: true, settings: { thinkingBudgets: { low: 2048 } },
+    reasoning: true, contextWindow: 9800, settings: { thinkingBudgets: { low: 2048 } },
     replies: ["Recorded.", "Recorded.", "Recent.", summary],
   });
   h.modelRuntime.registerProvider(h.model.provider, {
@@ -206,7 +226,8 @@ test("Chat Completions rejects a changed serialized thinking-token budget", asyn
   await h.session.prompt(recent);
   assert.equal(h.requests[2].thinking_token_budget, 2048);
 
-  await h.session.compact();
+  // Include the complete focus instruction when fitting the summary into context.
+  await h.session.compact("Keep the parser streaming. ".repeat(100));
 
   assert.equal(h.requests.length, 4);
   assert.equal(h.requests[3].tools, undefined, "The smaller maintenance cap must not silently remove thinking");

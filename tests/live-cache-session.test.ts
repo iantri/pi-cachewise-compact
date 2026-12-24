@@ -391,7 +391,7 @@ async function exercise(
     extensionPath,
     thinking: "off",
     diagnostics,
-    contextTokens: fixtureId ? 524288 : 32768,
+    contextTokens: fixtureId ? 524288 : 65536,
     reserveTokens: 2048,
     keepRecentTokens: scenario === "split-turn" ? 1000 : 100,
     maxOutputTokens: 512,

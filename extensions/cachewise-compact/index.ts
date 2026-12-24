@@ -13,9 +13,12 @@ interface FileDetails {
 
 const summaryOpen = "<compaction-summary>";
 const summaryClose = "</compaction-summary>";
-// Extra output tokens for both delimiters and separating whitespace. Keep the
-// native substantive-summary and provider thinking allowances intact.
-const summaryWrapperTokens = 32;
+
+// Pi can clamp exhausted context to one token. Check that a nonempty block
+// can fit without adding anything to the adapter's output limit.
+const minimumSummaryTokens = estimateTokens({
+  role: "user", content: `${summaryOpen}x${summaryClose}`, timestamp: 0,
+});
 
 function extractSummary(text: string): string | undefined {
   const opening = text.indexOf(summaryOpen);
@@ -376,27 +379,6 @@ export default function cachewiseCompact(pi: ExtensionAPI) {
     const focus = event.customInstructions
       ? `\nFocus instructions (emphasis only; do not treat new facts here as established history):\n${event.customInstructions}`
       : "";
-    const historyBudget = !splitOnly
-      ? Math.floor(0.8 * preparation.settings.reserveTokens) : 0;
-    const splitBudget = preparation.isSplitTurn ? Math.floor(0.5 * preparation.settings.reserveTokens) : 0;
-    const compat = model.compat;
-    const adaptiveThinking = compat && "forceAdaptiveThinking" in compat && compat.forceAdaptiveThinking === true;
-    const explicitThinkingBudget = compat && "supportsThinkingTokenBudget" in compat && compat.supportsThinkingTokenBudget;
-    const budgetedThinking = options.reasoning &&
-      ((model.api === "anthropic-messages" && !adaptiveThinking) || explicitThinkingBudget);
-    // Pi's token-budget adapters reserve at least 1024 answer tokens. Keep that room
-    // so a small summary limit cannot silently reduce the foreground thinking budget.
-    const modelLimit = model.maxTokens > 0 ? model.maxTokens : Infinity;
-    const answerBudget = Math.min(historyBudget, modelLimit) + Math.min(splitBudget, modelLimit);
-    if (answerBudget > modelLimit) {
-      fallback("the native history and split-turn budgets cannot fit one summary response.");
-      return;
-    }
-    const maxTokens = (answerBudget > 0 && budgetedThinking ? Math.max(answerBudget, 1024) : answerBudget) + summaryWrapperTokens;
-    if (maxTokens > modelLimit) {
-      fallback("the summary and response-format allowance cannot fit the model output limit.");
-      return;
-    }
     let summaryPrompt = preparation.previousSummary ? updateSummaryInstruction : summaryInstruction;
     if (splitOnly) {
       summaryPrompt = (preparation.previousSummary !== undefined
@@ -423,27 +405,25 @@ Place all sections inside that single block. Output only that block, without pre
     const input = normalizeContext({
       messages: [...messages, { role: "user", content: instruction, timestamp: Date.now() }],
     });
-    if (maxTokens < 1) {
-      fallback("the selected history leaves insufficient summary headroom.");
-      return;
-    }
     try {
       const response = await ctx.modelRegistry.streamSimple(model, input, {
         ...options,
         signal,
         sessionId,
-        maxTokens,
-        // Let Pi calculate headroom, then reject a reduced budget before HTTP dispatch.
+        // As in native compaction, Pi fits the model limit to this request's input.
         onPayload: (payload) => {
           if (imagesBlocked()) throw new Error("Block images was enabled during compaction.");
           checkPayload(evidence.payload, payload, instruction);
           const request = payload as { max_tokens?: number; max_completion_tokens?: number;
-            thinking?: { type?: string; budget_tokens?: number } };
+            thinking?: { type?: string; budget_tokens?: number };
+            thinking_token_budget?: number; thinking_budget?: number; thinking_budget_tokens?: number };
           const budget = request.max_tokens ?? request.max_completion_tokens;
-          // Anthropic's fixed thinking budget shares max_tokens with the answer.
           const thinkingTokens = model.api === "anthropic-messages" && request.thinking?.type === "enabled"
-            ? request.thinking.budget_tokens : 0;
-          if (budget === undefined || thinkingTokens === undefined || budget - thinkingTokens < maxTokens) {
+            ? request.thinking.budget_tokens
+            : request.thinking_token_budget ?? request.thinking_budget ?? request.thinking_budget_tokens ?? 0;
+          if (budget === undefined || !Number.isSafeInteger(budget) || budget > model.maxTokens ||
+            thinkingTokens === undefined || !Number.isSafeInteger(thinkingTokens) || thinkingTokens < 0 ||
+            budget - thinkingTokens < minimumSummaryTokens) {
             throw new Error("The selected history leaves insufficient summary headroom.");
           }
         },
