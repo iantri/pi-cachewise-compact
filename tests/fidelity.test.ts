@@ -115,6 +115,31 @@ for (const api of ["openai-completions", "anthropic-messages"] as const) {
     assert.deepEqual(h.extensionErrors, []);
   });
 
+  for (const block of [false, true]) {
+    test(`${api}: a provider retry respects Block images set to ${block}`, async (t) => {
+      const h = await createHarness(t, {
+        api, settings: { retry: { enabled: false, provider: { maxRetries: 1 } } },
+        replies: ["Recorded.", "Recorded.", "Recent."],
+      });
+      h.replies.push(
+        { httpStatus: 429, beforeReply: () => h.settingsManager.setBlockImages(block) },
+        wrappedSummary(summary),
+      );
+      await h.session.prompt(olderConstraint, { images: [image] });
+      await h.session.prompt(olderTask);
+      await h.session.prompt(recent);
+
+      if (block) await assert.rejects(h.session.compact(), /cancel|abort/i);
+      else await h.session.compact();
+
+      assert.equal(h.requests.length, block ? 4 : 5);
+      for (const request of h.requests.slice(3)) assert.ok(JSON.stringify(request).includes(image.data));
+      const saved = h.sessionManager.getBranch().findLast((entry) => entry.type === "compaction");
+      assert.equal(saved?.fromHook, block ? undefined : true);
+      assert.deepEqual(h.extensionErrors, []);
+    });
+  }
+
   test(`${api}: a split user prefix stays optimized, including a coalesced instruction block`, async (t) => {
     const retained = "B_SPLIT_ONLY: " + "Recent work. ".repeat(100);
     const h = await createHarness(t, { api, replies: [retained, wrappedSummary(summary)] });

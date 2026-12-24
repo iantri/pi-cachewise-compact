@@ -31,6 +31,7 @@ export interface WireRequest {
 }
 
 export interface Reply {
+  httpStatus?: number;
   text?: string;
   tool?: { name: string; arguments: Record<string, unknown>; id?: string };
   stop?: "stop" | "length" | "incomplete" | "pause_turn";
@@ -100,6 +101,11 @@ export async function createHarness(t: TestContext, options: HarnessOptions = {}
     res.on("finish", () => reply.onCompleted?.());
     await reply.beforeReply?.();
     if (res.destroyed) return;
+    if (reply.httpStatus) {
+      res.writeHead(reply.httpStatus, { "content-type": "application/json", "retry-after-ms": "5" });
+      res.end(JSON.stringify({ error: { message: "FICTIONAL_PROVIDER_ERROR" } }));
+      return;
+    }
     res.writeHead(200, { "content-type": "text/event-stream" });
     if (api === "anthropic-messages") {
       const event = (type: string, data: Record<string, unknown>) =>

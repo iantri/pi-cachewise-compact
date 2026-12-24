@@ -410,9 +410,13 @@ Place all sections inside that single block. Output only that block, without pre
         ...options,
         signal,
         sessionId,
+        // Pi can retry the same payload without calling onPayload again.
+        fetch: hasImages ? async (url, init) => {
+          if (imagesBlocked()) throw new Error("Block images was enabled during compaction.");
+          return globalThis.fetch(url, init);
+        } : undefined,
         // As in native compaction, Pi fits the model limit to this request's input.
         onPayload: (payload) => {
-          if (imagesBlocked()) throw new Error("Block images was enabled during compaction.");
           checkPayload(evidence.payload, payload, instruction);
           const request = payload as { max_tokens?: number; max_completion_tokens?: number;
             thinking?: { type?: string; budget_tokens?: number };
