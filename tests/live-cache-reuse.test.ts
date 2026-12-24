@@ -11,7 +11,6 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
-import { piVersionDiagnostic } from "../scripts/pi-compatibility.ts";
 
 const cli = resolve("scripts/verify-cache-reuse.mjs");
 test("configuration errors stay private and never start live inference", async () => {
@@ -240,10 +239,6 @@ test("configuration checking enforces the Pi minimum without importing the SDK",
       [cli, "--check", "--config", path],
       { encoding: "utf8" },
     );
-    assert.equal(
-      piVersionDiagnostic(version),
-      supported ? undefined : "unsupported-pi-version-requires-at-least-1.8.0",
-    );
     assert.equal(result.status, supported ? 0 : 2, version);
     assert.equal(
       result.stdout,
@@ -251,7 +246,7 @@ test("configuration checking enforces the Pi minimum without importing the SDK",
     );
     assert.equal(
       result.stderr,
-      supported ? "" : "Cache check: missing-prerequisite.\n",
+      supported ? "" : "Cache check: unsupported-pi-version-requires-at-least-1.8.0.\n",
     );
   }
 });

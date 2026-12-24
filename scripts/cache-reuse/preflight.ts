@@ -2,7 +2,7 @@ import { readFile, stat } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { piVersionDiagnostic } from "../pi-compatibility.ts";
-import { requireCheck, repo, type Config } from "./config.ts";
+import { CheckError, requireCheck, repo, type Config } from "./config.ts";
 
 export async function localPrerequisites(config: Config) {
   const sdkDir =
@@ -14,7 +14,8 @@ export async function localPrerequisites(config: Config) {
       "..",
     );
   const pkg = JSON.parse(await readFile(join(sdkDir, "package.json"), "utf8"));
-  requireCheck(!piVersionDiagnostic(pkg.version), "missing-prerequisite");
+  const diagnostic = piVersionDiagnostic(pkg.version);
+  if (diagnostic) throw new CheckError(diagnostic);
   for (const path of [
     join(sdkDir, "dist/index.js"),
     join(sdkDir, "dist/core/system-prompt.js"),

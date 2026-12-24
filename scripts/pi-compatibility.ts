@@ -1,4 +1,5 @@
 export const MINIMUM_PI_VERSION = "1.8.0";
+export const UNSUPPORTED_PI = `unsupported-pi-version-requires-at-least-${MINIMUM_PI_VERSION}`;
 
 /** Admit stable releases at or above the documented minimum; Pi owns its peers. */
 export function piVersionDiagnostic(version: unknown): string | undefined {
@@ -8,9 +9,10 @@ export function piVersionDiagnostic(version: unknown): string | undefined {
       version,
     );
   if (match) {
-    const [major, minor] = match.slice(1, 4).map(Number);
-    if (major > 1 || (major === 1 && minor >= 8))
-      return undefined;
+    const minimum = MINIMUM_PI_VERSION.split(".").map(Number);
+    const actual = match.slice(1, 4).map(Number);
+    const difference = actual.findIndex((part, index) => part !== minimum[index]);
+    if (difference === -1 || actual[difference] > minimum[difference]) return undefined;
   }
-  return `unsupported-pi-version-requires-at-least-${MINIMUM_PI_VERSION}`;
+  return UNSUPPORTED_PI;
 }

@@ -5,8 +5,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { UNSUPPORTED_PI } from "./pi-compatibility.ts";
 
 const codes = new Set([
+  UNSUPPORTED_PI,
   "configuration-valid",
   "invalid-configuration",
   "private-path-required",
