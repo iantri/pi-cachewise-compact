@@ -454,6 +454,7 @@ export async function runCheck(
             // before and after hooks, including the two user messages around B.
             checks.retainedContext =
               isDeepStrictEqual(history.slice(1, -1), expectedRetained) &&
+              isDeepStrictEqual(adapter.fields.system, outgoing.fields.system) &&
               isDeepStrictEqual(adapter.messages, outgoing.messages) &&
               first?.role === "user" &&
               isDeepStrictEqual(first.content, expectedSummary) &&

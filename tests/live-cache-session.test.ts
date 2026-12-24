@@ -32,6 +32,21 @@ async function readDiagnostics(directory: string) {
   return data;
 }
 
+// Each fixture edits the adapter payload immediately before dispatch.
+const continuationChanges: Record<string, string> = {
+  summary: "messages.splice(first, 1);",
+  duplicate: "messages.splice(first, 0, messages[first]);",
+  system: `const summary = messages[first].content;
+    if (payload.system) payload.system = [...payload.system, ...summary];
+    else messages.unshift({ role: "system", content: summary });`,
+  retained: 'messages.at(-2).content = "An altered retained answer.";',
+  question: 'messages.at(-1).content = "What changed?";',
+  tools: "payload.tools.pop();",
+  schema: `const tool = payload.tools[0];
+    const schema = tool.function?.parameters ?? tool.input_schema;
+    schema.properties = {};`,
+};
+
 async function exercise(
   t: TestContext,
   cacheRead: number | null = 10000,
@@ -276,28 +291,7 @@ async function exercise(
           const messages = payload.messages;
           const first = messages.findIndex((message) => message.role === "user");
           if (!JSON.stringify(messages.at(-1)).includes("Answer these project questions")) return;
-          switch (${JSON.stringify(scenario)}) {
-            case "change-continuation-summary":
-              messages.splice(first, 1);
-              break;
-            case "change-continuation-duplicate":
-              messages.splice(first, 0, messages[first]);
-              break;
-            case "change-continuation-retained":
-              messages.at(-2).content = "An altered retained answer.";
-              break;
-            case "change-continuation-question":
-              messages.at(-1).content = "What changed?";
-              break;
-            case "change-continuation-tools":
-              payload.tools.pop();
-              break;
-            case "change-continuation-schema":
-              const tool = payload.tools[0];
-              const schema = tool.function?.parameters ?? tool.input_schema;
-              schema.properties = {};
-              break;
-          }
+          ${continuationChanges[scenario.slice("change-continuation-".length)]}
         });
       }`,
     );
@@ -463,7 +457,7 @@ for (const api of ["openai-completions", "anthropic-messages"]) {
     assert.equal(report.checks.retainedHistory, true);
   });
 
-  for (const change of ["summary", "duplicate", "retained", "question", "tools", "schema"]) {
+  for (const change of Object.keys(continuationChanges)) {
     test(`${api}: changing the outgoing continuation (${change}) blocks dispatch`, async (t) => {
       const run = await exercise(t, 85000, api, false, {}, `change-continuation-${change}`, "100k");
       const report = JSON.parse(await readFile(join(run.result.directory, "result.json"), "utf8"));
