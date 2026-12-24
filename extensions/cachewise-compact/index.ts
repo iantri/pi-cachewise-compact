@@ -342,6 +342,16 @@ export default function cachewiseCompact(pi: ExtensionAPI) {
       return;
     }
 
+    // Pi filters foreground images dynamically. Nested summary calls skip that filter.
+    const hasImages = messages.some((message) =>
+      (message.role === "user" || message.role === "toolResult") &&
+      Array.isArray(message.content) && message.content.some((part) => part.type === "image"));
+    const imagesBlocked = () => hasImages && pi.getSettings().images?.blockImages === true;
+    if (imagesBlocked()) {
+      fallback("Block images prevents sending attachments in the discarded history.");
+      return;
+    }
+
     const sessionId = ctx.sessionManager.getSessionId();
     const leafId = ctx.sessionManager.getLeafId();
     const options = requestOptions(pi);
@@ -358,7 +368,7 @@ export default function cachewiseCompact(pi: ExtensionAPI) {
       messages = [{ role: "system", content: evidence.prompt, toolsAdded: system.toolsAdded, timestamp: system.timestamp },
         ...messages.filter((message) => message.role !== "system")];
     }
-    const isStale = () => signal.aborted || ctx.sessionManager.getSessionId() !== sessionId ||
+    const isStale = () => signal.aborted || imagesBlocked() || ctx.sessionManager.getSessionId() !== sessionId ||
       ctx.sessionManager.getLeafId() !== leafId ||
       observed !== evidence ||
       JSON.stringify({ model: ctx.model, options: requestOptions(pi) }) !== configuration;
@@ -424,6 +434,7 @@ Place all sections inside that single block. Output only that block, without pre
         maxTokens,
         // Let Pi calculate headroom, then reject a reduced budget before HTTP dispatch.
         onPayload: (payload) => {
+          if (imagesBlocked()) throw new Error("Block images was enabled during compaction.");
           checkPayload(evidence.payload, payload, instruction);
           const request = payload as { max_tokens?: number; max_completion_tokens?: number;
             thinking?: { type?: string; budget_tokens?: number } };

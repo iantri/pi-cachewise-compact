@@ -11,6 +11,10 @@ Releases use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Breaking change.** Upgrade Pi to 1.8.0 or newer before updating pi-cachewise-compact. Pi now restores session state after a failed write. Your existing settings still work.
 
+### Fixed
+
+- Respect Pi’s Block images setting if it changes before or during compaction. Images in retained history can stay in place without being sent to the summarizer.
+
 ## [0.2.1] - 2026-12-05
 
 ### Fixed

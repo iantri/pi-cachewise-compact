@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "node:test";
 import { capturePayload, checkPayload } from "../extensions/cachewise-compact/fidelity.ts";
 import { createHarness, olderConstraint, olderTask, recent, summary, wrappedSummary } from "./harness.ts";
@@ -61,6 +63,55 @@ for (const api of ["openai-completions", "anthropic-messages"] as const) {
     assert.equal(h.requests[3].tools, undefined);
     assert.ok(!JSON.stringify(h.requests[3]).includes(image));
     assert.equal(h.sessionManager.getBranch().findLast((entry) => entry.type === "compaction")?.fromHook, false);
+    assert.deepEqual(h.extensionErrors, []);
+  });
+
+  const image = {
+    type: "image", mimeType: "image/png",
+    data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  } as const;
+  for (const source of ["user", "tool", "retained"] as const) {
+    test(`${api}: enabling Block images before compaction respects the ${source} image`, async (t) => {
+      const inB = source === "retained";
+      const h = await createHarness(t, { api, replies: [
+        ...(source === "tool" ? [{ tool: { name: "read", arguments: { path: "pixel.png" } } }] : []),
+        "Recorded.", "Recorded.", { text: "Recent.", usage: { input: 5000, output: 10 } }, inB ? wrappedSummary(summary) : summary,
+      ] });
+      if (source === "tool") await writeFile(join(h.cwd, "pixel.png"), Buffer.from(image.data, "base64"));
+      await h.session.prompt(olderConstraint, { images: source === "user" ? [image] : [] });
+      await h.session.prompt(olderTask);
+      await h.session.prompt(recent, { images: inB ? [image] : [] });
+      const before = structuredClone(h.session.messages.slice(-2));
+      assert.ok(JSON.stringify(h.requests.at(-1)).includes(image.data));
+
+      h.settingsManager.setBlockImages(true);
+      await h.session.compact();
+
+      assert.equal(h.requests.length, source === "tool" ? 5 : 4);
+      const request = h.requests.at(-1)!;
+      assert.equal(Boolean(request.tools?.length), inB);
+      assert.ok(!JSON.stringify(request).includes(image.data));
+      assert.equal(h.sessionManager.getBranch().findLast((entry) => entry.type === "compaction")?.fromHook, inB);
+      assert.deepEqual(h.session.messages.slice(-2), before);
+      assert.deepEqual(h.extensionErrors, []);
+    });
+  }
+
+  test(`${api}: enabling Block images during maintenance discards the pending summary`, async (t) => {
+    const h = await createHarness(t, { api, replies: ["Recorded.", "Recorded.", "Recent."] });
+    h.replies.push({ text: wrappedSummary(summary), beforeReply: () => h.settingsManager.setBlockImages(true) });
+    await h.session.prompt(olderConstraint, { images: [image] });
+    await h.session.prompt(olderTask);
+    await h.session.prompt(recent);
+    const before = structuredClone(h.session.messages);
+
+    await assert.rejects(h.session.compact(), /cancel|abort/i);
+
+    assert.equal(h.requests.length, 4, "No native retry after a policy change");
+    assert.ok(h.requests[3].tools?.length);
+    assert.ok(JSON.stringify(h.requests[3]).includes(image.data));
+    assert.deepEqual(h.session.messages, before);
+    assert.ok(!h.sessionManager.getBranch().some((entry) => entry.type === "compaction"));
     assert.deepEqual(h.extensionErrors, []);
   });
 
