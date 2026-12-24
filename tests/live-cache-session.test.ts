@@ -13,6 +13,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { VERSION } from "@earendil-works/pi-coding-agent";
 import { test, type TestContext } from "node:test";
 
 const privateOutput =
@@ -208,7 +209,7 @@ async function exercise(
           api,
           baseUrl: `http://127.0.0.1:${(server.address() as any).port}/v1${scenario === "query-secret" ? "?token=URL_SECRET_CANARY" : ""}`,
           apiKey: credential,
-          headers: { "X-Fixture-Proof": signature },
+          headers: { "X-Fixture-Proof": signature, "X-Feature": "1", "X-Mode": "on" },
           models: [
             {
               id: "fictional-model",
@@ -591,6 +592,13 @@ test("diagnostics keep request and response content but discard extension output
   const run = await exercise(t, 10000, "openai-completions", true);
   assert.equal(run.result.outcome, "passed");
   assert.ok(run.signatureReceived);
+  const report = await readReport(run.result.directory);
+  assert.equal(report.reason, "meaningful-history-reuse");
+  assert.equal(report.checks.continuationCompleted, true);
+  assert.equal(report.fixture.id, "test");
+  assert.equal(report.requests[2].step, "continuation");
+  assert.equal(report.node, process.version);
+  assert.equal(report.pi, VERSION);
   const diagnostic = await readDiagnostics(run.result.directory);
   assert.equal(diagnostic.payloads.length, 3);
   assert.match(JSON.stringify(diagnostic.payloads[0]), /Project Lantern/);

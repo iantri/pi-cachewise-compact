@@ -2,12 +2,22 @@ import { readFile } from "node:fs/promises";
 
 const metric =
   /^(?:input|output|prompt|completion|cached|cache_write|cache_read_input|cache_creation_input|max|max_completion|budget)_tokens$/;
+const credentialHeader = /auth|cookie|key|token|secret|signature|password|credential/i;
 const sensitive =
   /api.?key|authorization|cookie|password|secret|token|credential|(?:^|\/)(?:key|access|refresh)$/i;
+
+// Only these report values come from free-form configuration or a provider.
+// A header value like "1" must never alter Pi versions, hashes or outcome codes.
+const externalReportFields = new Set([
+  "provider", "model", "responseModel", "activeTools", "extensions",
+  "sdkDir", "modelsPath", "credentialSource", "sourceRoot",
+]);
+
 /** Capture only inside the disposable worker. Never capture headers or serialize raw errors. */
 export class PrivateCapture {
   private secrets = new Set<string>();
   private configuredHeaders = new Set<string>();
+  private shortHeaderValues = new Set<string>();
   constructor() {
     for (const [key, value] of Object.entries(process.env))
       if (sensitive.test(key) && value) this.add(value);
@@ -18,6 +28,14 @@ export class PrivateCapture {
       this.secrets.add(encodeURIComponent(value));
       this.secrets.add(JSON.stringify(value).slice(1, -1));
     }
+  }
+  private addHeader(name: string, value: string) {
+    // Short custom flags like "on" may occur inside ordinary words. Match
+    // those as whole values. Always redact known credentials as substrings.
+    if (!credentialHeader.test(name) && /^\w{1,4}$/.test(value))
+      this.shortHeaderValues.add(value);
+    else this.add(value);
+    if (/^Bearer /i.test(value)) this.add(value.slice(7));
   }
   url(value: string) {
     try {
@@ -36,17 +54,16 @@ export class PrivateCapture {
     // Record the name too, since Pi may resolve its value at request time.
     const header = /\/headers\/([^/]+)$/i.exec(key)?.[1];
     if (header) this.configuredHeaders.add(header.toLowerCase());
-    if (typeof value === "string" && (header || sensitive.test(key))) this.add(value);
+    if (header && typeof value === "string") this.addHeader(header, value);
+    else if (typeof value === "string" && sensitive.test(key)) this.add(value);
     else if (value && typeof value === "object")
       for (const [name, child] of Object.entries(value))
         this.collect(child, `${key}/${name}`);
   }
   headers(headers: Headers) {
     for (const [key, value] of headers)
-      if (this.configuredHeaders.has(key.toLowerCase()) || /auth|cookie|key|token|secret|signature/i.test(key)) {
-        this.add(value);
-        if (/^Bearer /i.test(value)) this.add(value.slice(7));
-      }
+      if (this.configuredHeaders.has(key.toLowerCase()) || credentialHeader.test(key))
+        this.addHeader(key, value);
   }
   async credentials(path?: string) {
     if (!path) return;
@@ -56,30 +73,27 @@ export class PrivateCapture {
       /* Resolution errors are handled by Pi, without printing them. */
     }
   }
-  serialize(value: unknown) {
+  serialize(value: unknown, kind: "report" | "diagnostics") {
     const secrets = [...this.secrets].sort((a, b) => b.length - a.length);
-    const scrub = (text: string) =>
-      secrets.reduce(
-        (result, secret) => result.split(secret).join("[redacted]"),
-        text,
-      );
-    const clean = (item: unknown): unknown => {
-      if (typeof item === "string") return scrub(item);
-      if (Array.isArray(item)) return item.map(clean);
-      if (item && typeof item === "object")
-        return Object.fromEntries(
-          Object.entries(item).map(([key, child]) => [
-            scrub(key),
-            sensitive.test(key) &&
-            !metric.test(key) &&
-            key !== "credentialSource" &&
-            !/Tokens$|tokenizer$|Tokens|cacheRead|cacheWrite/.test(key)
-              ? "[redacted]"
-              : clean(child),
-          ]),
-        );
-      return item;
+    const flags = [...this.shortHeaderValues].map((flag) => new RegExp(`\\b${flag}\\b`, "g"));
+    const scrub = (text: string) => {
+      for (const secret of secrets) text = text.replaceAll(secret, "[redacted]");
+      for (const flag of flags) text = text.replace(flag, "[redacted]");
+      return text;
     };
-    return JSON.stringify(clean(value), null, 2) + "\n";
+    const clean = (item: unknown, external: boolean): unknown => {
+      if (typeof item === "string") return external ? scrub(item) : item;
+      if (Array.isArray(item)) return item.map((child) => clean(child, external));
+      if (!item || typeof item !== "object") return item;
+      return Object.fromEntries(Object.entries(item).map(([key, child]) => {
+        const untrusted = external || externalReportFields.has(key) ||
+          (key === "candidate" && typeof child === "string");
+        const name = external ? scrub(key) : key;
+        const hide = sensitive.test(key) && !metric.test(key) &&
+          key !== "credentialSource" && !/Tokens|tokenizer|cacheRead|cacheWrite/.test(key);
+        return [name, hide ? "[redacted]" : clean(child, untrusted)];
+      }));
+    };
+    return JSON.stringify(clean(value, kind === "diagnostics"), null, 2) + "\n";
   }
 }

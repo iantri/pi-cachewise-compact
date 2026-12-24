@@ -730,7 +730,7 @@ export async function runCheck(
     });
     await writeFile(
       join(directory, "result.json"),
-      capture.serialize(report),
+      capture.serialize(report, "report"),
       { mode: 0o600, flag: "wx" },
     );
     if (config.diagnostics)
@@ -740,7 +740,7 @@ export async function runCheck(
           payloads,
           responses: answers,
           errors: diagnosticsErrors,
-        }),
+        }, "diagnostics"),
         { mode: 0o600, flag: "wx" },
       );
   }
