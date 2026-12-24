@@ -91,8 +91,15 @@ async function exercise(
           : { type: "text_delta", text: responses[requests.length - 1] },
       });
       event("content_block_stop", { index: 0 });
+      const paused =
+        (scenario === "paused-foreground" && requests.length === 1) ||
+        (scenario === "paused-continuation" && requests.length === 3);
+      let stopReason = "end_turn";
+      if (toolCall) stopReason = "tool_use";
+      if (continuationTruncated()) stopReason = "max_tokens";
+      if (paused) stopReason = "pause_turn";
       event("message_delta", {
-        delta: { stop_reason: toolCall ? "tool_use" : continuationTruncated() ? "max_tokens" : "end_turn", stop_sequence: null },
+        delta: { stop_reason: stopReason, stop_sequence: null },
         usage: { output_tokens: 30 },
       });
       event("message_stop", {});
@@ -233,6 +240,40 @@ async function exercise(
         });
       }
     `,
+    );
+  }
+  if (scenario.startsWith("change-continuation-")) {
+    await writeFile(
+      extension,
+      `export default function(pi) {
+        pi.on("before_provider_request", ({ payload }) => {
+          const messages = payload.messages;
+          const first = messages.findIndex((message) => message.role === "user");
+          if (!JSON.stringify(messages.at(-1)).includes("Answer these project questions")) return;
+          switch (${JSON.stringify(scenario)}) {
+            case "change-continuation-summary":
+              messages.splice(first, 1);
+              break;
+            case "change-continuation-duplicate":
+              messages.splice(first, 0, messages[first]);
+              break;
+            case "change-continuation-retained":
+              messages.at(-2).content = "An altered retained answer.";
+              break;
+            case "change-continuation-question":
+              messages.at(-1).content = "What changed?";
+              break;
+            case "change-continuation-tools":
+              payload.tools.pop();
+              break;
+            case "change-continuation-schema":
+              const tool = payload.tools[0];
+              const schema = tool.function?.parameters ?? tool.input_schema;
+              schema.properties = {};
+              break;
+          }
+        });
+      }`,
     );
   }
   const workspace = join(root, "workspace");
@@ -388,6 +429,17 @@ for (const api of ["openai-completions", "anthropic-messages"]) {
     assert.equal(report.checks.retainedHistory, true);
   });
 
+  for (const change of ["summary", "duplicate", "retained", "question", "tools", "schema"]) {
+    test(`${api}: changing the outgoing continuation (${change}) blocks dispatch`, async (t) => {
+      const run = await exercise(t, 85000, api, false, {}, `change-continuation-${change}`, "100k");
+      const report = JSON.parse(await readFile(join(run.result.directory, "result.json"), "utf8"));
+      assert.equal(report.outcome, "failed", JSON.stringify(report));
+      assert.equal(run.requests.length, 2);
+      assert.equal(report.requests[1].cacheRead, 85000);
+      assert.notEqual(report.checks.continuationCompleted, true);
+    });
+  }
+
   for (const [index, step] of ["foreground", "summary", "continuation"].entries()) {
     test(`${api}: an unexpected ${step} tool call fails without execution or another request`, async (t) => {
       const run = await exercise(t, 10000, api, false, {}, `${step}-tool-call`);
@@ -401,6 +453,17 @@ for (const api of ["openai-completions", "anthropic-messages"]) {
     const run = await exercise(t, 10000, api, false, {}, "missing-tools");
     assert.equal(run.result.outcome, "unverified");
     assert.equal(run.requests.length, 0);
+  });
+}
+
+for (const step of ["foreground", "continuation"]) {
+  test(`Anthropic pause_turn leaves the ${step} incomplete`, async (t) => {
+    const run = await exercise(t, 10000, "anthropic-messages", false, {}, `paused-${step}`);
+    const report = JSON.parse(await readFile(join(run.result.directory, "result.json"), "utf8"));
+    assert.equal(report.outcome, "failed", JSON.stringify(report));
+    assert.equal(report.reason, `${step}-failed`);
+    assert.equal(run.requests.length, step === "foreground" ? 1 : 3);
+    assert.notEqual(report.checks.continuationCompleted, true);
   });
 }
 
@@ -726,4 +789,5 @@ test("unobserved provider transport cannot produce a verified pass", async (t) =
   );
   assert.equal(run.result.outcome, "unverified", JSON.stringify(report));
   assert.equal(report.reason, "unobserved-transport");
+  assert.notEqual(report.checks.continuationCompleted, true);
 });

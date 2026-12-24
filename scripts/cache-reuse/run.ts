@@ -38,6 +38,7 @@ interface Measurement extends UsageMeasurement {
   sent: boolean;
   responseModel?: string;
 }
+const CODING_TOOLS = ["read", "bash", "edit", "write"];
 const SYSTEM =
   "You are assisting with the fictional software project in this conversation. Preserve its decisions and unfinished work. Use only the supplied history. Do not call tools. Keep replies concise.";
 const FOREGROUND =
@@ -49,6 +50,31 @@ const textOf = (message: AssistantMessage) =>
     .filter((p) => p.type === "text")
     .map((p) => p.text)
     .join("\n");
+
+function hasCodingTools(tools: unknown): boolean {
+  if (!Array.isArray(tools)) return false;
+  return CODING_TOOLS.every((name) =>
+    tools.some((tool) => {
+      // Anthropic OAuth capitalizes tool names. Chat Completions nests the definition.
+      const definition = tool.function ?? tool;
+      const schema = definition.parameters ?? definition.input_schema;
+      return (
+        definition.name?.toLowerCase() === name &&
+        schema?.type === "object" &&
+        Object.keys(schema.properties ?? {}).length > 0
+      );
+    }),
+  );
+}
+
+function completedResponse(answer: AssistantMessage | undefined): boolean {
+  return (
+    answer?.stopReason === "stop" &&
+    answer.rawStopReason !== "pause_turn" &&
+    !answer.content.some((part) => part.type === "toolCall") &&
+    textOf(answer).trim().length > 0
+  );
+}
 
 /** Runs inside the CLI's disposable, quiet worker. Never import this from the extension. */
 export async function runCheck(
@@ -83,6 +109,9 @@ export async function runCheck(
   let facts = fixture.facts;
   let expectedRetained: unknown[] = [];
   let expectedDiscarded: unknown[] = [];
+  let expectedSummary: unknown;
+  let question: string;
+  let foregroundTools: unknown;
   const checks: Record<string, boolean> = {};
   const observations: Record<string, boolean | number | null> = {};
   const report: Record<string, unknown> = {
@@ -260,8 +289,10 @@ export async function runCheck(
                     )
                     .filter((message) => message.role !== "system"),
                 );
-                expectedRetained = sdk.convertToLlm(
-                  projection.entries.slice(index).flatMap((e) => e.messages),
+                expectedRetained = structuredClone(
+                  sdk.convertToLlm(
+                    projection.entries.slice(index).flatMap((e) => e.messages),
+                  ),
                 );
               });
             },
@@ -330,17 +361,20 @@ export async function runCheck(
         ...(step === "summary" ? {} : { maxTokens: config.maxOutputTokens }),
         fetch: globalThis.fetch,
         onPayload: async (payload, requestModel) => {
-          // Keep the adapter's serialized history before candidate payload hooks.
-          // capturePayload ignores protocol cache markers but preserves content.
-          const adapterHistory =
-            step === "summary"
-              ? capturePayload(payload)?.messages.filter(
-                  (message) =>
-                    message.role !== "system" && message.role !== "developer",
-                )
-              : undefined;
+          // Snapshot before payload hooks. capturePayload ignores protocol cache markers.
+          const adapter = capturePayload(payload);
           const replacement = await options.onPayload?.(payload, requestModel);
           const effective = replacement === undefined ? payload : replacement;
+          const outgoing = capturePayload(effective);
+          requireCheck(adapter && outgoing, "invalid-payload");
+          if (step === "foreground") {
+            foregroundTools = adapter.fields.tools;
+            requireCheck(hasCodingTools(foregroundTools), "coding-tools-missing");
+          }
+          requireCheck(
+            isDeepStrictEqual(outgoing.fields.tools, foregroundTools),
+            "coding-tools-changed",
+          );
           const wire = effective as {
             messages: Array<{ role: string }>;
             system?: unknown;
@@ -360,10 +394,6 @@ export async function runCheck(
             "insufficient-headroom",
           );
           if (step === "foreground") {
-            requireCheck(
-              Array.isArray(wire.tools) && wire.tools.length > 0,
-              "coding-tools-missing",
-            );
             const shared = JSON.stringify({
               system: wire.system,
               tools: wire.tools,
@@ -380,15 +410,10 @@ export async function runCheck(
           }
           if (step === "summary") {
             requireCheck(preparation && boundary, "missing-preparation");
-            checks.serializedDiscardedHistory =
-              adapterHistory !== undefined &&
-              isDeepStrictEqual(
-                adapterHistory,
-                capturePayload(effective)?.messages.filter(
-                  (message) =>
-                    message.role !== "system" && message.role !== "developer",
-                ),
-              );
+            checks.serializedDiscardedHistory = isDeepStrictEqual(
+              adapter.messages,
+              outgoing.messages,
+            );
             requireCheck(
               checks.serializedDiscardedHistory,
               "serialized-history-changed",
@@ -414,10 +439,21 @@ export async function runCheck(
             checks.prefixFidelity = true;
           }
           if (step === "continuation") {
-            checks.retainedContext = isDeepStrictEqual(
-              context.messages.slice(-(expectedRetained.length + 1), -1),
-              expectedRetained,
+            const history = context.messages.filter((m) => m.role !== "system");
+            const conversation = outgoing.messages.filter(
+              (m) => m.role !== "system" && m.role !== "developer",
             );
+            const first = conversation[0];
+            const last = conversation.at(-1);
+            // Pi serializes B for the selected adapter. Verify the full sequence
+            // before and after hooks, including the two user messages around B.
+            checks.retainedContext =
+              isDeepStrictEqual(history.slice(1, -1), expectedRetained) &&
+              isDeepStrictEqual(adapter.messages, outgoing.messages) &&
+              first?.role === "user" &&
+              isDeepStrictEqual(first.content, expectedSummary) &&
+              last?.role === "user" &&
+              isDeepStrictEqual(last.content, [{ type: "text", text: question }]);
             requireCheck(checks.retainedContext, "retained-context-changed");
           }
           payloads.push(structuredClone(effective));
@@ -484,7 +520,7 @@ export async function runCheck(
       modelRuntime: runtime,
       model,
       thinkingLevel: config.thinking,
-      tools: ["read", "bash", "edit", "write"],
+      tools: CODING_TOOLS,
       resourceLoader: services.resourceLoader,
       settingsManager: settings,
       sessionManager: manager,
@@ -551,7 +587,7 @@ export async function runCheck(
     await session.prompt(FOREGROUND, { expandPromptTemplates: false });
     await session.waitForIdle();
     requireCheck(
-      answers[0]?.stopReason === "stop" && !tools && !errors,
+      completedResponse(answers[0]) && !tools && !errors,
       "foreground-failed",
     );
     requireCheck(
@@ -610,20 +646,26 @@ export async function runCheck(
             compact.summary.toLowerCase().includes(term.toLowerCase()),
           ),
         );
+    expectedSummary = sdk.convertToLlm([
+      {
+        role: "compactionSummary",
+        summary: compact.summary,
+        tokensBefore: compact.tokensBefore,
+        timestamp: Date.parse(compact.timestamp),
+      },
+    ])[0].content;
+    question = facts.length > 0
+      ? `Answer these project questions from context, without tools:\n${facts.map((f) => f.question).join("\n")}`
+      : "Briefly acknowledge the project context, without tools.";
     step = "continuation";
-    await session.prompt(
-      facts.length > 0
-        ? `Answer these project questions from context, without tools:\n${facts.map((f) => f.question).join("\n")}`
-        : "Briefly acknowledge the project context, without tools.",
-      { expandPromptTemplates: false },
-    );
+    await session.prompt(question, { expandPromptTemplates: false });
     await session.waitForIdle();
     await Promise.all(responses);
     requireCheck(
-      answers[2]?.stopReason === "stop" && !tools && !errors,
+      completedResponse(answers[2]) && !tools && !errors,
       "continuation-failed",
     );
-    checks.continuationCompleted = true;
+    checks.continuationCompleted = checks.retainedContext && measurements[2]?.sent === true;
     observations.continuationTermsPresent = facts.length === 0
       ? null
       : facts.every((f) =>
