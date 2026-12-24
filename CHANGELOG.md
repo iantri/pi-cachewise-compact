@@ -21,6 +21,7 @@ Releases use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Discard worker console output in the live cache-reuse check, including when private diagnostics are enabled.
 - Read settings from Pi’s agent directory for Windows shell paths. See the README for recovery steps if the directory changed.
 - Mark impossible token counts, cache reads longer than the foreground input and unexplained model changes as unverified. Measured reuse below the threshold still fails the live check.
+- Explain why optimized compaction fell back in the notice and saved status. A local rejection no longer appears as a discarded inference request.
 
 ## [0.2.1] - 2026-12-05
 

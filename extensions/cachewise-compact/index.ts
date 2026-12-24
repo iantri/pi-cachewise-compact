@@ -273,8 +273,8 @@ export default function cachewiseCompact(pi: ExtensionAPI) {
     const model = ctx.model;
     if (operation.nativeRequested || !model || !controls.enabledFor(model.provider)) return;
     let attemptUsage: Usage | undefined;
-    const fallback = (reason: string, metadataReason = reason) => {
-      operation.finish({ outcome: "fallback", usage: attemptUsage, reason: metadataReason });
+    const fallback = (reason: string) => {
+      operation.finish({ outcome: "fallback", usage: attemptUsage, reason });
       ctx.ui.notify(`Using native compaction: ${reason}`, "warning");
     };
     if (model.api !== "openai-completions" && model.api !== "anthropic-messages") {
@@ -405,6 +405,10 @@ Place all sections inside that single block. Output only that block, without pre
     const input = normalizeContext({
       messages: [...messages, { role: "user", content: instruction, timestamp: Date.now() }],
     });
+    // Adapters can turn a thrown validation error into an ordinary error response.
+    // Keep the local cause outside the adapter, separate from provider error text.
+    let rejection: string | undefined;
+    const requestFailed = "the provider request for the optimized summary failed.";
     try {
       const response = await ctx.modelRegistry.streamSimple(model, input, {
         ...options,
@@ -417,7 +421,12 @@ Place all sections inside that single block. Output only that block, without pre
         } : undefined,
         // As in native compaction, Pi fits the model limit to this request's input.
         onPayload: (payload) => {
-          checkPayload(evidence.payload, payload, instruction);
+          try {
+            checkPayload(evidence.payload, payload, instruction);
+          } catch {
+            rejection = "the optimized request would change the foreground prefix or request settings.";
+            throw new Error(rejection);
+          }
           const request = payload as { max_tokens?: number; max_completion_tokens?: number;
             thinking?: { type?: string; budget_tokens?: number };
             thinking_token_budget?: number; thinking_budget?: number; thinking_budget_tokens?: number };
@@ -428,14 +437,19 @@ Place all sections inside that single block. Output only that block, without pre
           if (budget === undefined || !Number.isSafeInteger(budget) || budget > model.maxTokens ||
             thinkingTokens === undefined || !Number.isSafeInteger(thinkingTokens) || thinkingTokens < 0 ||
             budget - thinkingTokens < minimumSummaryTokens) {
-            throw new Error("The selected history leaves insufficient summary headroom.");
+            rejection = "the selected history leaves insufficient summary headroom.";
+            throw new Error(rejection);
           }
         },
       }).result();
-      attemptUsage = response.usage;
+      if (!rejection) attemptUsage = response.usage;
       if (isStale()) {
         operation.finish({ outcome: "cancelled", usage: attemptUsage, reason: "The operation was cancelled or its source state changed." });
         return { cancel: true };
+      }
+      if (rejection || response.stopReason === "error" || response.stopReason === "aborted") {
+        fallback(rejection ?? requestFailed);
+        return;
       }
       let summary = extractSummary(response.content.filter((part) => part.type === "text").map((part) => part.text).join("\n"));
       if (response.stopReason !== "stop" || response.rawStopReason === "pause_turn" ||
@@ -471,12 +485,12 @@ Place all sections inside that single block. Output only that block, without pre
           details,
         },
       };
-    } catch (error) {
+    } catch {
       if (isStale()) {
         operation.finish({ outcome: "cancelled", usage: attemptUsage, reason: "The operation was cancelled or its source state changed." });
         return { cancel: true };
       }
-      fallback(error instanceof Error ? error.message : String(error), "The optimized summary request failed.");
+      fallback(rejection ?? requestFailed);
     }
   });
 }

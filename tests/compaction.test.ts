@@ -3,7 +3,7 @@ import { access, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { estimateTokens, SessionManager } from "@earendil-works/pi-coding-agent";
-import { createHarness, olderConstraint, olderTask, recent, summary, wrappedSummary, type Reply } from "./harness.ts";
+import { checkFallbackStatus, createHarness, olderConstraint, olderTask, recent, summary, wrappedSummary, type Reply } from "./harness.ts";
 
 function assertCompactionOpening(content: unknown) {
   const text = typeof content === "string" ? content : (content as Array<{ text: string }>).map((block) => block.text).join("\n");
@@ -484,6 +484,8 @@ for (const api of ["openai-completions", "anthropic-messages"] as const) {
     const limit = request.max_tokens ?? request.max_completion_tokens;
     assert.ok(limit && limit > 1);
     assert.equal(h.sessionManager.getBranch().findLast((entry) => entry.type === "compaction")?.fromHook, false);
+    const status = await checkFallbackStatus(h, "the selected history leaves insufficient summary headroom.");
+    assert.doesNotMatch(status, /Discarded attempt usage/);
     assert.deepEqual(h.extensionErrors, []);
   });
 }

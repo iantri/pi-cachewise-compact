@@ -239,6 +239,20 @@ export async function createHarness(t: TestContext, options: HarnessOptions = {}
   return { session, runtime, sessionManager, settingsManager, modelRuntime, model, requests, replies, extensionErrors, notifications, cwd, agentDir };
 }
 
+/** Read status from the session file so a stale in-memory result cannot pass. */
+export async function checkFallbackStatus(h: Awaited<ReturnType<typeof createHarness>>, reason: string) {
+  assert.ok(h.notifications.some((notice) =>
+    notice.type === "warning" && notice.message === `Using native compaction: ${reason}`));
+  const file = h.sessionManager.getSessionFile()!;
+  assert.equal((await h.runtime.switchSession(file)).cancelled, false);
+  await h.runtime.session.prompt("/cachewise-compact status");
+  const status = h.notifications.at(-1)!.message;
+  assert.match(status, /Last: native-fallback/);
+  assert.ok(status.includes(`Reason: ${reason}`), status);
+  assert.doesNotMatch(JSON.stringify(h.notifications), /FICTIONAL_PROVIDER_ERROR|A_ONLY_CONSTRAINT|PRIVATE_CANDIDATE/);
+  return status;
+}
+
 export const summary = "## Goal\nKeep the parser streaming.\n## Next Steps\nFinish src/parser.ts.";
 export const wrappedSummary = (text: string) => `<compaction-summary>\n${text}\n</compaction-summary>`;
 export const olderConstraint = "A_ONLY_CONSTRAINT: parser must stream; no whole-file buffering. " + "Earlier context. ".repeat(100);

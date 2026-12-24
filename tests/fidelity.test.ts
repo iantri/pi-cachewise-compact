@@ -3,7 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { capturePayload, checkPayload } from "../extensions/cachewise-compact/fidelity.ts";
-import { createHarness, olderConstraint, olderTask, recent, summary, wrappedSummary } from "./harness.ts";
+import { checkFallbackStatus, createHarness, olderConstraint, olderTask, recent, summary, wrappedSummary } from "./harness.ts";
 
 for (const api of ["openai-completions", "anthropic-messages"] as const) {
   test(`${api}: a context rewrite falls back before sending a mismatched optimized prefix`, async (t) => {
@@ -33,9 +33,36 @@ for (const api of ["openai-completions", "anthropic-messages"] as const) {
     assert.equal(h.requests.length, 4, "The mismatched optimized payload never reaches HTTP");
     assert.equal(h.requests[3].tools, undefined, "Only the native summarization request is dispatched");
     assert.equal(h.sessionManager.getBranch().findLast((entry) => entry.type === "compaction")?.fromHook, false);
-    assert.match(h.notifications.find((notice) => notice.type === "warning")?.message ?? "", /native compaction/i);
+    const status = await checkFallbackStatus(h, "the optimized request would change the foreground prefix or request settings.");
+    assert.doesNotMatch(status, /Discarded attempt usage/);
     assert.deepEqual(h.extensionErrors, []);
   });
+
+  for (const failure of ["provider", "malformed"] as const) {
+    test(`${api}: status distinguishes a ${failure} response from local rejection`, async (t) => {
+      const failed = failure === "provider";
+      const h = await createHarness(t, {
+        api, settings: { retry: { enabled: false, provider: { maxRetries: 0 } } },
+        replies: ["Recorded.", "Recorded.", "Recent.",
+          failed ? { httpStatus: 503 } : { text: "PRIVATE_CANDIDATE", usage: { input: 1234, output: 56 } },
+          summary],
+      });
+      await h.session.prompt(olderConstraint);
+      await h.session.prompt(olderTask);
+      await h.session.prompt(recent);
+      await h.session.compact();
+
+      assert.equal(h.requests.length, 5);
+      assert.ok(h.requests[3].tools?.length);
+      assert.equal(h.requests[4].tools, undefined);
+      const status = await checkFallbackStatus(h, failed
+        ? "the provider request for the optimized summary failed."
+        : "the provider did not return a complete summary block.");
+      assert.match(status, /Summary usage: input 2000, output 20/);
+      if (!failed) assert.match(status, /Discarded attempt usage .*input 1234, output 56/);
+      assert.deepEqual(h.extensionErrors, []);
+    });
+  }
 
   test(`${api}: image blocking also applies to maintenance over stored image history`, async (t) => {
     const image = "U1RPUkVEX0lNQUdFX0JZX0hJU1RPUlk=";
