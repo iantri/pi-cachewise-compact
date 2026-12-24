@@ -2,7 +2,7 @@ import { registerControls } from "./controls.ts";
 import { capturePayload, checkPayload, type PayloadSnapshot } from "./fidelity.ts";
 import { getCurrentSystemMessage, getCurrentSystemPrompt, normalizeContext } from "@earendil-works/pi-ai";
 import type { Message, SimpleStreamOptions, Usage } from "@earendil-works/pi-ai";
-import { convertToLlm, estimateTokens as estimateHostTokens } from "@earendil-works/pi-coding-agent";
+import { convertToLlm, estimateTokens } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, SessionProjection } from "@earendil-works/pi-coding-agent";
 
 interface FileDetails {
@@ -29,24 +29,10 @@ function extractSummary(text: string): string | undefined {
   return text.slice(opening + summaryOpen.length, closing).trim() || undefined;
 }
 
-// Match Pi's estimate. Let the running host decide whether hidden Bash output counts.
-function estimateTokens(message: SessionProjection["messages"][number]): number {
-  if (message.role === "compactionSummary" || message.role === "branchSummary") return Math.ceil(message.summary.length / 4);
-  if (message.role === "bashExecution") return estimateHostTokens(message);
-  let chars = 0;
-  if (typeof message.content === "string") chars = message.content.length;
-  else for (const block of message.content) {
-    if (block.type === "text") chars += block.text.length;
-    else if (block.type === "image") chars += 4800;
-    else if (block.type === "thinking") chars += block.thinking.length;
-    else if (block.type === "toolCall") chars += block.name.length + JSON.stringify(block.arguments).length;
-  }
-  if (message.role === "system") {
-    for (const section of Object.values(message.sections ?? {})) chars += section?.length ?? 0;
-    if (message.toolsAdded) chars += JSON.stringify(message.toolsAdded).length;
-  }
-  return Math.ceil(chars / 4);
-}
+// Pi silently omits unknown roles. Fall back if any part of A is unfamiliar.
+const supportedRoles = new Set([
+  "system", "user", "assistant", "toolResult", "compactionSummary", "branchSummary", "custom", "bashExecution",
+]);
 
 // Pi 1.0.2 SettingsManager timeout normalization and SDK buildRequestOptions defaults.
 function timeoutSetting(value: unknown): number | undefined {
@@ -298,48 +284,16 @@ export default function cachewiseCompact(pi: ExtensionAPI) {
       return;
     }
     let splitStart: Message | undefined;
-    // Keep the explicit role check so unfamiliar history still falls back safely.
     let messages: Message[] = [];
     for (const message of prefix) {
-      const convertedIndex = messages.length;
-      switch (message.role) {
-        case "system":
-        case "user":
-        case "assistant":
-        case "toolResult":
-          messages.push(message);
-          break;
-        case "compactionSummary":
-          messages.push({
-            role: "user",
-            content: [{ type: "text", text: `The conversation history before this point was compacted into the following summary:\n\n<summary>\n${message.summary}\n</summary>` }],
-            timestamp: message.timestamp,
-          });
-          break;
-        case "branchSummary":
-          messages.push({
-            role: "user",
-            content: [{ type: "text", text: `The following is a summary of a branch that this conversation came back from:\n\n<summary>\n${message.summary}</summary>` }],
-            timestamp: message.timestamp,
-          });
-          break;
-        case "custom":
-          messages.push({
-            role: "user",
-            // display only controls the UI; details are not model input.
-            content: typeof message.content === "string"
-              ? [{ type: "text", text: message.content }] : message.content,
-            timestamp: message.timestamp,
-          });
-          break;
-        case "bashExecution":
-          messages.push(...convertToLlm([message]));
-          break;
-        default:
-          fallback("this history needs a message representation not supported yet.");
-          return;
+      if (!supportedRoles.has(message.role)) {
+        fallback("this history needs a message representation not supported yet.");
+        return;
       }
-      if (message === turnSources[0]) splitStart = messages[convertedIndex];
+      // Map the split request at its source. Hidden Bash commands have no model input.
+      const converted = convertToLlm([message]);
+      if (message === turnSources[0]) splitStart = converted[0];
+      messages.push(...converted);
     }
     if (!getCurrentSystemMessage(messages)) {
       fallback("this history needs a message representation not supported yet.");
@@ -468,7 +422,10 @@ Place all sections inside that single block. Output only that block, without pre
       if (details.modifiedFiles.length) summary += `\n\n<modified-files>\n${details.modifiedFiles.join("\n")}\n</modified-files>`;
       const systemCheckpoint = getCurrentSystemMessage(projection.messages);
       const retained = projection.entries.slice(boundary).flatMap((entry) => entry.messages);
-      const estimatedTokensAfter = (systemCheckpoint ? estimateTokens(systemCheckpoint) : 0) + Math.ceil(summary.length / 4) +
+      const summaryTokens = estimateTokens({
+        role: "compactionSummary", summary, tokensBefore: preparation.tokensBefore, timestamp: Date.now(),
+      });
+      const estimatedTokensAfter = (systemCheckpoint ? estimateTokens(systemCheckpoint) : 0) + summaryTokens +
         retained.filter((message) => message.role !== "system").reduce((tokens, message) => tokens + estimateTokens(message), 0);
       if (estimatedTokensAfter >= preparation.tokensBefore) {
         fallback("the summary would not reduce context.");

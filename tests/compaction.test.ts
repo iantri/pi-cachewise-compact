@@ -354,6 +354,10 @@ test(`${api}: mixed split-turn compaction checkpoints all A${withPreviousSummary
   await writeFile(join(h.cwd, "parser.ts"), "A_SPLIT_TOOL: " + "function parse() {}\n".repeat(100));
   await h.session.prompt(olderTask);
   h.sessionManager.appendCustomMessageEntry("fixture-extension", "A_HISTORY_CUSTOM: earlier extension context.", false);
+  h.sessionManager.appendMessage({
+    role: "bashExecution", command: "hidden-before-split", output: "EXCLUDED_BEFORE_SPLIT",
+    exitCode: 0, cancelled: false, truncated: false, excludeFromContext: true, timestamp: Date.now(),
+  });
   h.session.refreshContext();
   await h.session.prompt(splitRequest);
   const foreground = h.requests.at(-1)!;
@@ -368,7 +372,7 @@ test(`${api}: mixed split-turn compaction checkpoints all A${withPreviousSummary
   const expectedPrefix = structuredClone(foreground.messages);
   if (api === "anthropic-messages") delete (expectedPrefix.at(-1)!.content as Array<Record<string, unknown>>).at(-1)!.cache_control;
   assert.deepEqual(maintenance.messages.slice(0, -1), expectedPrefix);
-  assert.ok(!JSON.stringify(maintenance).includes("B_MIXED_SUFFIX"));
+  assert.doesNotMatch(JSON.stringify(maintenance), /B_MIXED_SUFFIX|EXCLUDED_BEFORE_SPLIT/);
   const content = maintenance.messages.at(-1)!.content;
   assertCompactionOpening(content);
   const instruction = typeof content === "string" ? content : (content as Array<{ text: string }>).map((block) => block.text).join("\n");
