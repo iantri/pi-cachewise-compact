@@ -192,16 +192,20 @@ export async function createHarness(t: TestContext, options: HarnessOptions = {}
   });
   const model = modelRuntime.getModel("user-chosen-provider", "fixture-model");
   assert.ok(model);
-  const loader = new DefaultResourceLoader({
-    cwd, agentDir, settingsManager,
-    additionalExtensionPaths: [fileURLToPath(new URL("../", import.meta.url))],
-    extensionFactories: options.extensionFactories,
-    extensionsOverride: options.extensionsOverride,
-    noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
-    systemPrompt: "You are a coding assistant. Preserve the user's constraints.",
-  });
-  await loader.reload();
-  assert.deepEqual(loader.getExtensions().errors, []);
+  async function loadResources(directory: string) {
+    const loader = new DefaultResourceLoader({
+      cwd: directory, agentDir, settingsManager,
+      additionalExtensionPaths: [fileURLToPath(new URL("../", import.meta.url))],
+      extensionFactories: options.extensionFactories,
+      extensionsOverride: options.extensionsOverride,
+      noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+      systemPrompt: "You are a coding assistant. Preserve the user's constraints.",
+    });
+    await loader.reload();
+    assert.deepEqual(loader.getExtensions().errors, []);
+    return loader;
+  }
+  const loader = await loadResources(cwd);
   const sessionManager = SessionManager.create(cwd, join(root, "sessions"));
   const { session } = await createAgentSession({
     cwd, agentDir, modelRuntime, model, thinkingLevel: "off", tools: ["read", "write", "bash"],
@@ -218,16 +222,7 @@ export async function createHarness(t: TestContext, options: HarnessOptions = {}
   const runtime = new AgentSessionRuntime(session,
     { cwd, agentDir, modelRuntime, settingsManager, resourceLoader: loader, diagnostics: [] },
     async ({ cwd: nextCwd, sessionManager: nextManager, sessionStartEvent }) => {
-      const nextLoader = new DefaultResourceLoader({
-        cwd: nextCwd, agentDir, settingsManager,
-        additionalExtensionPaths: [fileURLToPath(new URL("../", import.meta.url))],
-        extensionFactories: options.extensionFactories,
-        extensionsOverride: options.extensionsOverride,
-        noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
-        systemPrompt: "You are a coding assistant. Preserve the user's constraints.",
-      });
-      await nextLoader.reload();
-      assert.deepEqual(nextLoader.getExtensions().errors, []);
+      const nextLoader = await loadResources(nextCwd);
       const result = await createAgentSession({ cwd: nextCwd, agentDir, modelRuntime,
         tools: ["read", "write", "bash"], resourceLoader: nextLoader, settingsManager,
         sessionManager: nextManager, sessionStartEvent });
