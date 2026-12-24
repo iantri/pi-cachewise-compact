@@ -301,15 +301,20 @@ export function registerControls(pi: ExtensionAPI, options: ControlOptions) {
           return;
         }
         const operation = invocation.operation;
-        const noOp = /Nothing to compact|Already compacted/.test(error.message);
         // Pi also cancels when an extension returns { cancel: true } without aborting the signal.
-        const aborted = operation?.signal.aborted === true || error.message === "Compaction cancelled";
-        const reason = aborted ? "Native compaction was cancelled." : noOp ? "Pi found no eligible material to compact."
-          : "Native compaction failed. See Pi's operation error.";
+        let outcome: OperationMetadata["outcome"] = "failed";
+        let reason = "Native compaction failed. See Pi's operation error.";
+        if (operation?.signal.aborted || error.message === "Compaction cancelled") {
+          outcome = "cancelled";
+          reason = "Native compaction was cancelled.";
+        } else if (/Nothing to compact|Already compacted/.test(error.message)) {
+          outcome = "no-op";
+          reason = "Pi found no eligible material to compact.";
+        }
         ctx.ui.notify(reason, "warning");
         if (ctx.sessionManager.getSessionId() === invocation.sessionId) {
           recordStatus(ctx, {
-            version: 1, outcome: aborted ? "cancelled" : noOp ? "no-op" : "failed",
+            version: 1, outcome,
             trigger: "manual", nativeRequested: true,
             durationMs: Math.max(0, Math.round(performance.now() - invocation.started)),
             summaryUsage: null, discardedAttemptUsage: reportedUsage(operation?.candidate?.usage),
