@@ -94,14 +94,16 @@ async function exercise(
     let responseModel = "fictional-model";
     if (scenario === "model-alias") responseModel = "stable-alias";
     if (scenario === "model-switch" && isSummary) responseModel = "different-model";
-    const fullHit = scenario === "fully-cached-summary" && isSummary;
+    const cachedInstruction = isSummary &&
+      (scenario === "fully-cached-summary" || scenario === "nearly-cached-summary");
+    const remaining = scenario === "fully-cached-summary" ? 0 : 1;
     const reads = isSummary ? cacheRead : 10000;
     const shortForeground = scenario === "short-foreground" && requests.length === 1;
     let promptTokens = shortForeground ? 12000 : inputTokens;
-    if (fullHit) promptTokens = 85000;
+    if (cachedInstruction) promptTokens = 85000 + remaining;
     if (api === "anthropic-messages") {
       let uncached = fixtureId && requests.length === 1 ? promptTokens - 10000 : 4000;
-      if (fullHit) uncached = 0;
+      if (cachedInstruction) uncached = remaining;
       const event = (type: string, data: unknown) =>
         res.write(
           `event: ${type}\ndata: ${JSON.stringify({ type, ...(data as object) })}\n\n`,
@@ -563,6 +565,7 @@ for (const api of ["openai-completions", "anthropic-messages"]) {
 
   for (const [scenario, outcome, reason] of [
     ["fully-cached-summary", "unverified", "cache-read-includes-instruction"],
+    ["nearly-cached-summary", "unverified", "cache-read-includes-instruction"],
     ["short-foreground", "unverified", "cache-read-exceeds-foreground"],
     ["model-switch", "unverified", "response-model-changed"],
     ["model-alias", "passed", "meaningful-history-reuse"],

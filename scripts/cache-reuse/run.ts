@@ -12,7 +12,7 @@ import {
   capturePayload,
   checkPayload,
 } from "../../extensions/cachewise-compact/fidelity.ts";
-import { checkBudget, referenceTokens } from "./fixtures.ts";
+import { checkBudget, referenceTextTokens, referenceTokens } from "./fixtures.ts";
 import { PrivateCapture } from "./privacy.ts";
 import { candidateIdentity } from "./identity.ts";
 import { cacheDecision, responseDecision, usageProblem } from "./decisions.ts";
@@ -104,6 +104,7 @@ export async function runCheck(
   let expectedRetained: unknown[] = [];
   let expectedDiscarded: unknown[] = [];
   let expectedSummary: unknown;
+  let instructionReferenceTokens = 0;
   let question: string;
   let foregroundTools: unknown;
   const checks: Record<string, boolean> = {};
@@ -434,6 +435,7 @@ export async function runCheck(
                       .join("\n")
                 : "";
             checkPayload(capturePayload(payloads[0]), effective, instruction);
+            instructionReferenceTokens = referenceTextTokens(instruction);
             checks.prefixFidelity = true;
           }
           if (step === "continuation") {
@@ -672,7 +674,7 @@ export async function runCheck(
     if (!checks.observedTransport) throw new Unverified("unobserved-transport");
     const decision = cacheDecision(
       foreground,
-      measurements[1],
+      { ...measurements[1], instructionReferenceTokens },
       measurements[2],
       config,
       model,

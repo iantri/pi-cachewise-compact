@@ -50,7 +50,7 @@ export function usageProblem(
 /** All three requests have already passed the transport and delivery checks. */
 export function cacheDecision(
   foreground: RequestEvidence,
-  summary: RequestEvidence,
+  summary: RequestEvidence & { instructionReferenceTokens: number },
   continuation: RequestEvidence,
   config: Pick<Config, "contextTokens" | "cache">,
   model: Limits,
@@ -69,7 +69,9 @@ export function cacheDecision(
     foreground.input === undefined
   ) return { outcome: "unverified", reason: "cache-counters-missing" };
   // The foreground never contained the new summary instruction.
-  if (summary.cacheRead === summary.input)
+  // Treat a mismatch with the reference tokenizer as inconclusive.
+  if (summary.instructionReferenceTokens <= 0 ||
+      summary.input - summary.cacheRead < summary.instructionReferenceTokens)
     return { outcome: "unverified", reason: "cache-read-includes-instruction" };
   // Even a hit on the entire foreground prompt could not account for a longer prefix.
   if (summary.cacheRead > foreground.input)

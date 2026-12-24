@@ -5,8 +5,8 @@ import { repo, requireCheck, type Config } from "./config.ts";
 import type { Fixture } from "./run.ts";
 
 const encoding = getEncoding("cl100k_base");
-export const referenceTokens = (value: unknown) =>
-  encoding.encode(JSON.stringify(value), [], []).length;
+export const referenceTextTokens = (text: string) => encoding.encode(text, [], []).length;
+export const referenceTokens = (value: unknown) => referenceTextTokens(JSON.stringify(value));
 export async function loadFixture(id: Config["fixture"]): Promise<Fixture> {
   requireCheck(id === "100k" || id === "250k", "fixture-invalid");
   const fixture: Fixture = JSON.parse(

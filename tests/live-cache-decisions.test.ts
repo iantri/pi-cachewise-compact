@@ -42,7 +42,8 @@ const config = {
 };
 const model = { id: "fictional", contextWindow: 24000, maxTokens: 2000 };
 const foreground = { input: 12000, output: 30 };
-const summary = { input: 8100, output: 100, cacheRead: 7000 };
+const measured = { input: 8100, output: 100, cacheRead: 7000 };
+const summary = { ...measured, instructionReferenceTokens: 400 };
 const continuation = { input: 1200, output: 30 };
 
 test("cache reads and writes count once, including a final Anthropic usage update", () => {
@@ -69,7 +70,7 @@ test("cache reads and writes count once, including a final Anthropic usage updat
   recordUsage(messages, {
     usage: { cache_read_input_tokens: 7000, output_tokens: 100 },
   }, "anthropic-messages");
-  const expected = { ...summary, cacheWrite: 100 };
+  const expected = { ...measured, cacheWrite: 100 };
   assert.deepEqual(totalUsage(messages, "anthropic-messages"), expected);
   assert.deepEqual(totalUsage(chat, "openai-completions"), expected);
 
@@ -109,6 +110,8 @@ test("missing or impossible usage cannot establish a cache hit or a miss", () =>
     { output: undefined },
     { cacheRead: -1 },
     { cacheRead: summary.input },
+    { cacheRead: summary.input - 1 },
+    { cacheRead: summary.input - summary.instructionReferenceTokens + 1 },
     { cacheRead: 7000.5 },
     { cacheWrite: 1101 },
     { input: 19901 },
