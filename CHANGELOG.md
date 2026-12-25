@@ -20,7 +20,7 @@ Releases use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Prevent session title changes and audit entries from overriding `/compact-native`.
 - Finish `/compact-native` even if Pi cannot save the operation status.
 - Explain native fallback in notices and saved status. Stop counting local rejections as inference attempts.
-- Use Pi’s settings directory for Windows shell paths. See [Recover settings on Windows](https://github.com/iantri/pi-cachewise-compact#recover-settings-on-windows) if your selections are missing.
+- Use Pi’s settings directory for Windows shell paths.
 - Reject unreliable cache evidence and incomplete continuations in the live check. Exclude console output and redact echoed credentials in diagnostics.
 
 ## [0.2.1] - 2026-12-05
@@ -33,7 +33,7 @@ Releases use [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- Move the npm package to `@iantri/pi-cachewise-compact`. Existing users must remove `npm:pi-cachewise-compact` and install `npm:@iantri/pi-cachewise-compact`, then reload or restart Pi. Saved settings, commands, and compaction behavior are unchanged.
+- Move the npm package to `@iantri/pi-cachewise-compact`.
 
 ## [0.1.0] - 2026-10-23
 
